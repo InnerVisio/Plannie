@@ -4,7 +4,7 @@ import { db } from '../firebase';
 import { Post, Client, Comment } from '../types';
 import {
   AlertCircle, Clock, Calendar as CalendarIcon, Send, MessageSquare, Pencil, RotateCcw,
-  ChevronLeft, ChevronRight, CheckCircle2,
+  CheckCircle2, Link2, ImageOff,
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { cs } from 'date-fns/locale';
@@ -13,11 +13,12 @@ import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { sendNotificationEmail } from '../lib/email';
 import { getGoogleCalendarUrl } from '../lib/calendar';
-import { getEmbedUrl } from '../lib/media';
 import { getPostMeta } from '../lib/status';
 import { NOTIFICATION_EMAIL } from '../lib/config';
 import { logActivity } from '../lib/activity';
 import { Modal, Button, IconButton, Textarea, Badge } from './ui';
+import MediaViewer from './media/MediaViewer';
+import { useSharePost } from '../hooks/useSharePost';
 import CopyTextButton from './CopyTextButton';
 
 interface ClientPostModalProps {
@@ -29,15 +30,15 @@ interface ClientPostModalProps {
 export default function ClientPostModal({ post, client, onClose }: ClientPostModalProps) {
   const { currentUser } = useAuth();
   const { toast } = useToast();
+  const sharePost = useSharePost();
   const [commentText, setCommentText] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [isEditingDescription, setIsEditingDescription] = useState(false);
   const [editedDescription, setEditedDescription] = useState(post.pendingDescription || post.description || '');
   const [isSavingDescription, setIsSavingDescription] = useState(false);
   const [comments, setComments] = useState<Comment[]>([]);
-  const [currentMediaIndex, setCurrentMediaIndex] = useState(0);
 
-  const commentsEndRef = useRef<HTMLDivElement>(null);
+  const commentsBoxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const q = query(collection(db, 'comments'), where('postId', '==', post.id));
@@ -45,7 +46,12 @@ export default function ClientPostModal({ post, client, onClose }: ClientPostMod
       const commentsData = snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Comment[];
       commentsData.sort((a, b) => a.createdAt - b.createdAt);
       setComments(commentsData);
-      setTimeout(() => commentsEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 100);
+      // Scroll only the comment list — scrollIntoView would also scroll the modal body and open
+      // the post scrolled past its media on phones.
+      setTimeout(() => {
+        const box = commentsBoxRef.current;
+        box?.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
+      }, 100);
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, 'comments');
     });
@@ -153,15 +159,14 @@ export default function ClientPostModal({ post, client, onClose }: ClientPostMod
   };
 
   const meta = getPostMeta(post);
-  const mediaUrls = post.mediaUrls ?? [];
-  const isVideo = post.postType === 'video' || post.postType === 'reel';
+  const hasMedia = (post.mediaUrls ?? []).length > 0;
 
   return (
     <Modal
       open
       onClose={onClose}
       title={post.title}
-      size="md"
+      size={hasMedia ? 'lg' : 'md'}
       subtitle={
         <span className="flex items-center gap-1.5">
           <CalendarIcon className="w-3.5 h-3.5" />
@@ -169,16 +174,19 @@ export default function ClientPostModal({ post, client, onClose }: ClientPostMod
         </span>
       }
       headerActions={
-        <a
-          href={getGoogleCalendarUrl(post, client?.name || 'Klient')}
-          target="_blank"
-          rel="noopener noreferrer"
-          title="Přidat do Google Kalendáře"
-          aria-label="Přidat do Google Kalendáře"
-          className="w-10 h-10 rounded-full inline-flex items-center justify-center text-secondary hover:bg-hover hover:text-primary transition-colors shrink-0"
-        >
-          <CalendarIcon className="w-[18px] h-[18px]" />
-        </a>
+        <>
+          <IconButton icon={Link2} label="Sdílet odkaz na příspěvek" variant="ghost" onClick={() => sharePost(client, post)} />
+          <a
+            href={getGoogleCalendarUrl(post, client?.name || 'Klient')}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Přidat do Google Kalendáře"
+            aria-label="Přidat do Google Kalendáře"
+            className="w-10 h-10 rounded-full inline-flex items-center justify-center text-secondary hover:bg-hover hover:text-primary transition-colors shrink-0"
+          >
+            <CalendarIcon className="w-[18px] h-[18px]" />
+          </a>
+        </>
       }
       footer={
         <div className="flex flex-col sm:flex-row gap-3">
@@ -191,169 +199,139 @@ export default function ClientPostModal({ post, client, onClose }: ClientPostMod
         </div>
       }
     >
-      <div className="space-y-5">
-        {/* Media */}
-        <div className="space-y-2">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Náhled média</h3>
-          {mediaUrls.length > 0 ? (
-            <div className="relative group">
-              <div className={`relative w-full ${isVideo ? 'h-[420px]' : 'h-[320px]'} sm:h-auto sm:aspect-video rounded-[var(--radius-field)] bg-subtle overflow-hidden border border-subtle-border`}>
-                <iframe
-                  key={currentMediaIndex}
-                  src={`${getEmbedUrl(mediaUrls[currentMediaIndex])}${getEmbedUrl(mediaUrls[currentMediaIndex]).includes('?') ? '&' : '?'}playsinline=1`}
-                  className="border-0 absolute top-0 left-0 w-[200%] h-[200%] scale-50 origin-top-left sm:relative sm:w-full sm:h-full sm:scale-100 sm:origin-center"
-                  referrerPolicy="no-referrer"
-                  allowFullScreen
-                  allow="fullscreen"
-                />
-              </div>
-
-              {mediaUrls.length > 1 && (
-                <>
-                  <button
-                    onClick={(e) => { e.stopPropagation(); setCurrentMediaIndex((p) => (p > 0 ? p - 1 : mediaUrls.length - 1)); }}
-                    className="absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-full bg-surface/90 text-secondary shadow-[var(--shadow-pop)] opacity-0 group-hover:opacity-100 transition-opacity hover:text-primary"
-                  >
-                    <ChevronLeft className="w-5 h-5" />
-                  </button>
-                  <button
-                    onClick={(e) => { e.stopPropagation(); setCurrentMediaIndex((p) => (p < mediaUrls.length - 1 ? p + 1 : 0)); }}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-full bg-surface/90 text-secondary shadow-[var(--shadow-pop)] opacity-0 group-hover:opacity-100 transition-opacity hover:text-primary"
-                  >
-                    <ChevronRight className="w-5 h-5" />
-                  </button>
-                  <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 bg-black/40 px-2.5 py-1.5 rounded-full backdrop-blur-sm">
-                    {mediaUrls.map((_, idx) => (
-                      <div key={idx} className={`w-1.5 h-1.5 rounded-full transition-all ${idx === currentMediaIndex ? 'bg-white scale-110' : 'bg-white/40'}`} />
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-          ) : (
-            <div className="w-full aspect-video rounded-[var(--radius-field)] bg-subtle border-2 border-dashed border-subtle-border flex flex-col items-center justify-center text-muted">
-              <Clock className="w-10 h-10 mb-2 opacity-40" />
-              <p className="text-sm">Nebyl poskytnut odkaz na média</p>
+      <div className="space-y-6">
+        <div className={hasMedia ? 'grid gap-6 md:grid-cols-[340px_minmax(0,1fr)] md:items-start' : ''}>
+          {hasMedia && (
+            <div className="md:sticky md:top-0 min-w-0">
+              <MediaViewer urls={post.mediaUrls} postType={post.postType} isAdmin={!!currentUser} />
             </div>
           )}
-        </div>
 
-        {/* Description */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Popisek</h3>
-            {!isEditingDescription && (
-              <div className="flex items-center gap-3 shrink-0">
-                <CopyTextButton text={post.pendingDescription || post.description || ''} />
-                <button
-                  onClick={() => setIsEditingDescription(true)}
-                  className="text-xs font-bold text-secondary hover:text-primary flex items-center gap-1.5"
-                >
-                  <Pencil className="w-3.5 h-3.5" /> Upravit
-                </button>
+          <div className="space-y-6 min-w-0">
+            {!hasMedia && post.postType !== 'event' && (
+              <div className="rounded-[var(--radius-field)] border border-dashed border-subtle-border px-4 py-3 text-sm text-secondary flex items-center gap-2.5">
+                <ImageOff className="w-4 h-4 shrink-0" />
+                <span>Zatím bez média</span>
               </div>
             )}
-          </div>
 
-          {isEditingDescription ? (
-            <div className="space-y-3">
-              <Textarea
-                autoGrow
-                value={editedDescription}
-                onChange={(e) => setEditedDescription(e.target.value)}
-                placeholder="Zadejte nový popisek..."
-              />
-              <div className="flex justify-end gap-2">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  icon={RotateCcw}
-                  onClick={() => {
-                    setIsEditingDescription(false);
-                    setEditedDescription(post.pendingDescription || post.description || '');
-                  }}
-                >
-                  Zrušit
-                </Button>
-                <Button variant="primary" size="sm" loading={isSavingDescription} onClick={handleSaveDescription}>
-                  Odeslat ke schválení
-                </Button>
+            {/* Description */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Popisek</h3>
+                {!isEditingDescription && (
+                  <div className="flex items-center gap-3 shrink-0">
+                    <CopyTextButton text={post.pendingDescription || post.description || ''} />
+                    <button
+                      onClick={() => setIsEditingDescription(true)}
+                      className="text-xs font-bold text-secondary hover:text-primary flex items-center gap-1.5"
+                    >
+                      <Pencil className="w-3.5 h-3.5" /> Upravit
+                    </button>
+                  </div>
+                )}
               </div>
-            </div>
-          ) : (
-            <div
-              className="p-4 rounded-[var(--radius-field)] border leading-relaxed whitespace-pre-wrap text-sm"
-              style={
-                post.pendingDescription
-                  ? { background: 'var(--status-review-bg)', borderColor: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }
-                  : { background: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }
-              }
-            >
-              {post.pendingDescription ? (
-                <>
-                  <div className="flex items-center gap-2 mb-2 text-[10px] font-black uppercase tracking-widest">
-                    <Clock className="w-3 h-3" /> Čeká na schválení administrátorem
+
+              {isEditingDescription ? (
+                <div className="space-y-3">
+                  <Textarea
+                    autoGrow
+                    value={editedDescription}
+                    onChange={(e) => setEditedDescription(e.target.value)}
+                    placeholder="Zadejte nový popisek..."
+                  />
+                  <div className="flex justify-end gap-2">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={RotateCcw}
+                      onClick={() => {
+                        setIsEditingDescription(false);
+                        setEditedDescription(post.pendingDescription || post.description || '');
+                      }}
+                    >
+                      Zrušit
+                    </Button>
+                    <Button variant="primary" size="sm" loading={isSavingDescription} onClick={handleSaveDescription}>
+                      Odeslat ke schválení
+                    </Button>
                   </div>
-                  {post.pendingDescription}
-                </>
+                </div>
               ) : (
-                post.description || <span className="text-muted italic">Nebyl zadán žádný popisek.</span>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Status */}
-        <div className="flex items-center gap-3">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Aktuální stav:</h3>
-          <Badge label={meta.label} fg={meta.fg} bg={meta.bg} Icon={meta.Icon} />
-        </div>
-
-        {/* Comments */}
-        <div className="pt-4 border-t border-subtle-border space-y-3">
-          <div className="flex items-center gap-2">
-            <MessageSquare className="w-4 h-4 text-secondary" />
-            <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Komentáře</h3>
-          </div>
-
-          <div className="bg-subtle rounded-[var(--radius-field)] border border-subtle-border overflow-hidden">
-            <div className="max-h-48 overflow-y-auto custom-scrollbar p-4 space-y-3">
-              {comments.length > 0 ? (
-                comments.map((comment) => (
-                  <div key={comment.id} className={`flex flex-col ${comment.authorType === 'admin' ? 'items-end' : 'items-start'}`}>
-                    <div className={`max-w-[85%] px-4 py-2.5 rounded-2xl text-sm ${
-                      comment.authorType === 'admin'
-                        ? 'bg-accent text-accent-fg rounded-tr-none'
-                        : 'bg-surface text-primary border border-subtle-border rounded-tl-none'
-                    }`}>
-                      <p className="font-bold text-[10px] uppercase tracking-wider opacity-70 mb-1">
-                        {comment.authorName === 'Agency' ? 'Agentura' : comment.authorName}
-                      </p>
-                      <p>{comment.text}</p>
-                    </div>
-                    <span className="text-[10px] text-muted mt-1 px-1">
-                      {format(new Date(comment.createdAt), 'H:mm', { locale: cs })}
-                    </span>
-                  </div>
-                ))
-              ) : (
-                <div className="text-center py-4 text-muted text-sm italic">
-                  Zatím žádné komentáře. Začněte konverzaci!
+                <div
+                  className="p-4 rounded-[var(--radius-field)] border leading-relaxed whitespace-pre-wrap text-sm"
+                  style={
+                    post.pendingDescription
+                      ? { background: 'var(--status-review-bg)', borderColor: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }
+                      : { background: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }
+                  }
+                >
+                  {post.pendingDescription ? (
+                    <>
+                      <div className="flex items-center gap-2 mb-2 text-[10px] font-black uppercase tracking-widest">
+                        <Clock className="w-3 h-3" /> Čeká na schválení administrátorem
+                      </div>
+                      {post.pendingDescription}
+                    </>
+                  ) : (
+                    post.description || <span className="text-muted italic">Nebyl zadán žádný popisek.</span>
+                  )}
                 </div>
               )}
-              <div ref={commentsEndRef} />
             </div>
 
-            <form onSubmit={handleSendComment} className="p-3 bg-surface border-t border-subtle-border flex gap-2">
-              <input
-                type="text"
-                value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
-                placeholder="Napište zprávu..."
-                className="flex-1 h-10 px-3 bg-subtle border border-subtle-border rounded-[var(--radius-field)] text-base sm:text-sm text-primary placeholder:text-muted focus:bg-surface focus:border-strong-border focus:ring-2 focus:ring-[var(--accent)]/15 outline-none transition"
-              />
-              <IconButton icon={Send} label="Odeslat komentář" size="sm" type="submit" disabled={!commentText.trim() || isSending} />
-            </form>
+            {/* Status */}
+            <div className="flex items-center gap-3">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Aktuální stav:</h3>
+              <Badge label={meta.label} fg={meta.fg} bg={meta.bg} Icon={meta.Icon} />
+            </div>
+
+            {/* Comments */}
+            <div className="pt-4 border-t border-subtle-border space-y-3">
+              <div className="flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-secondary" />
+                <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Komentáře</h3>
+              </div>
+
+              <div className="bg-subtle rounded-[var(--radius-field)] border border-subtle-border overflow-hidden">
+                <div ref={commentsBoxRef} className="max-h-48 overflow-y-auto custom-scrollbar p-4 space-y-3">
+                  {comments.length > 0 ? (
+                    comments.map((comment) => (
+                      <div key={comment.id} className={`flex flex-col ${comment.authorType === 'admin' ? 'items-end' : 'items-start'}`}>
+                        <div className={`max-w-[85%] px-4 py-2.5 rounded-2xl text-sm ${
+                          comment.authorType === 'admin'
+                            ? 'bg-accent text-accent-fg rounded-tr-none'
+                            : 'bg-surface text-primary border border-subtle-border rounded-tl-none'
+                        }`}>
+                          <p className="font-bold text-[10px] uppercase tracking-wider opacity-70 mb-1">
+                            {comment.authorName === 'Agency' ? 'Agentura' : comment.authorName}
+                          </p>
+                          <p>{comment.text}</p>
+                        </div>
+                        <span className="text-[10px] text-muted mt-1 px-1">
+                          {format(new Date(comment.createdAt), 'H:mm', { locale: cs })}
+                        </span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="text-center py-4 text-muted text-sm italic">
+                      Zatím žádné komentáře. Začněte konverzaci!
+                    </div>
+                  )}
+                </div>
+
+                <form onSubmit={handleSendComment} className="p-3 bg-surface border-t border-subtle-border flex gap-2">
+                  <input
+                    type="text"
+                    value={commentText}
+                    onChange={(e) => setCommentText(e.target.value)}
+                    placeholder="Napište zprávu..."
+                    className="flex-1 h-10 px-3 bg-subtle border border-subtle-border rounded-[var(--radius-field)] text-base sm:text-sm text-primary placeholder:text-muted focus:bg-surface focus:border-strong-border focus:ring-2 focus:ring-[var(--accent)]/15 outline-none transition"
+                  />
+                  <IconButton icon={Send} label="Odeslat komentář" size="sm" type="submit" disabled={!commentText.trim() || isSending} />
+                </form>
+              </div>
+            </div>
           </div>
         </div>
       </div>

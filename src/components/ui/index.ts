@@ -11,3 +11,5 @@ export { Skeleton, SkeletonCard, SkeletonRow } from './Skeleton';
 export { default as Avatar } from './Avatar';
 export { default as Tabs } from './Tabs';
 export { ConfirmProvider, useConfirm } from './ConfirmDialog';
+export { default as Menu } from './Menu';
+export type { MenuItem, MenuEntry, MenuTriggerProps } from './Menu';

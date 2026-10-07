@@ -8,7 +8,12 @@ import { handleFirestoreError, OperationType } from '../lib/firestore-errors';
 import { useAuth } from '../contexts/AuthContext';
 import { Card, CardBody, SkeletonCard } from '../components/ui';
 import CalendarView from '../components/calendar/CalendarView';
+import { useClientTheme } from '../hooks/useClientTheme';
+import { isValidHex } from '../lib/theme';
 import { filterForClient } from '../lib/visibility';
+
+const PORTAL_GRADIENT =
+  'radial-gradient(1200px 600px at 10% -10%, color-mix(in srgb, var(--client-tint) 22%, transparent), transparent 70%), radial-gradient(900px 500px at 100% 0%, color-mix(in srgb, var(--client-tint) 12%, transparent), transparent 70%), var(--bg-app)';
 
 export default function ClientPortal() {
   const { shareableLinkId } = useParams();
@@ -16,7 +21,10 @@ export default function ClientPortal() {
   const [client, setClient] = useState<Client | null>(null);
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState(true);
+  const [postsLoaded, setPostsLoaded] = useState(false);
   const [error, setError] = useState('');
+
+  useClientTheme(client?.themeColor);
 
   useEffect(() => {
     if (!shareableLinkId) return;
@@ -48,8 +56,12 @@ export default function ClientPortal() {
       q,
       (snapshot) => {
         setPosts(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Post[]);
+        setPostsLoaded(true);
       },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'posts')
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'posts');
+        setPostsLoaded(true);
+      }
     );
     return () => unsubscribe();
   }, [client]);
@@ -88,12 +100,16 @@ export default function ClientPortal() {
 
   if (!client) return null;
 
+  const hasTheme = !!client.themeColor && isValidHex(client.themeColor);
   const visiblePosts = filterForClient(posts, !!currentUser);
 
   return (
-    <div className="min-h-dvh bg-app">
+    <div
+      className="min-h-dvh bg-app"
+      style={hasTheme ? { background: PORTAL_GRADIENT } : undefined}
+    >
       <div className="max-w-[1400px] mx-auto px-4 pt-[calc(1rem+env(safe-area-inset-top))] pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-6 sm:pt-[calc(1.5rem+env(safe-area-inset-top))] sm:pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
-        <CalendarView client={client} posts={visiblePosts} isAdmin={!!currentUser} />
+        <CalendarView client={client} posts={visiblePosts} isAdmin={!!currentUser} postsReady={postsLoaded} isPortal />
       </div>
     </div>
   );

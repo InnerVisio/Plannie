@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { addDoc, collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
 import { formatDistanceToNow } from 'date-fns';
 import { cs } from 'date-fns/locale';
-import { MessageSquare, ExternalLink, CheckCircle2, Send } from 'lucide-react';
+import { MessageSquare, ExternalLink, CheckCircle2, Send, Trash2, Eraser } from 'lucide-react';
 import { db } from '../firebase';
 import type { Comment, Post } from '../types';
 import { useAgencyData } from '../hooks/useAgencyData';
@@ -11,7 +11,7 @@ import { useToast } from '../contexts/ToastContext';
 import { handleFirestoreError, OperationType } from '../lib/firestore-errors';
 import { getCommentClientId } from '../lib/comments';
 import { pluralize } from '../lib/text';
-import { Card, CardBody, Tabs, Select, Avatar, IconButton, Button, EmptyState, SkeletonCard } from '../components/ui';
+import { Card, CardBody, Tabs, Select, Avatar, IconButton, Button, EmptyState, SkeletonCard, Menu, useConfirm } from '../components/ui';
 import PostModal from '../components/PostModal';
 
 type FilterTab = 'unresolved' | 'all';
@@ -21,6 +21,8 @@ const GROUP_PAGE = 20;
 interface CommentGroup {
   postId: string;
   post?: Post;
+  /** Confirmed missing in Firestore (not merely outside the loaded window). */
+  deleted: boolean;
   clientId: string;
   clientComments: Comment[];
   newestAt: number;
@@ -28,8 +30,9 @@ interface CommentGroup {
 
 export default function CommentsInboxPage() {
   const { clients, clientMap, validPosts, postMap } = useAgencyDataWithPostMap();
-  const { unresolvedComments, allClientComments, resolvePost, loading } = useComments();
+  const { unresolvedComments, allClientComments, resolvePost, deleteComment, deletePostComments, deletePostsComments, loading } = useComments();
   const { toast } = useToast();
+  const confirm = useConfirm();
 
   const [tab, setTab] = useState<FilterTab>('unresolved');
   const [clientFilter, setClientFilter] = useState('all');
@@ -39,6 +42,7 @@ export default function CommentsInboxPage() {
   // are still outstanding. Fetch those individually so the inbox never shows a phantom
   // "deleted post" for content that actually exists.
   const [extraPosts, setExtraPosts] = useState<Record<string, Post>>({});
+  const [missingIds, setMissingIds] = useState<Set<string>>(new Set());
 
   const sourceComments = tab === 'unresolved' ? unresolvedComments : allClientComments;
 
@@ -47,17 +51,19 @@ export default function CommentsInboxPage() {
   // Fetch any referenced post that falls outside the in-memory window.
   useEffect(() => {
     const missing: string[] = Array.from(
-      new Set<string>(sourceComments.map((c) => c.postId).filter((id) => !resolvedPostMap[id]))
+      new Set<string>(sourceComments.map((c) => c.postId).filter((id) => !resolvedPostMap[id] && !missingIds.has(id)))
     );
     if (missing.length === 0) return;
     let cancelled = false;
     (async () => {
       const fetched: Record<string, Post> = {};
+      const gone: string[] = [];
       await Promise.all(
         missing.map(async (id) => {
           try {
             const snap = await getDoc(doc(db, 'posts', id));
             if (snap.exists()) fetched[id] = { id: snap.id, ...snap.data() } as Post;
+            else gone.push(id);
           } catch (error) {
             handleFirestoreError(error, OperationType.GET, `posts/${id}`);
           }
@@ -66,9 +72,12 @@ export default function CommentsInboxPage() {
       if (!cancelled && Object.keys(fetched).length > 0) {
         setExtraPosts((prev) => ({ ...prev, ...fetched }));
       }
+      if (!cancelled && gone.length > 0) {
+        setMissingIds((prev) => new Set([...prev, ...gone]));
+      }
     })();
     return () => { cancelled = true; };
-  }, [sourceComments, resolvedPostMap]);
+  }, [sourceComments, resolvedPostMap, missingIds]);
 
   const groups = useMemo<CommentGroup[]>(() => {
     const byPost = new Map<string, CommentGroup>();
@@ -76,7 +85,7 @@ export default function CommentsInboxPage() {
       const clientId = getCommentClientId(c, resolvedPostMap);
       let group = byPost.get(c.postId);
       if (!group) {
-        group = { postId: c.postId, post: resolvedPostMap[c.postId], clientId, clientComments: [], newestAt: 0 };
+        group = { postId: c.postId, post: resolvedPostMap[c.postId], deleted: !resolvedPostMap[c.postId] && missingIds.has(c.postId), clientId, clientComments: [], newestAt: 0 };
         byPost.set(c.postId, group);
       }
       group.clientComments.push(c);
@@ -87,7 +96,12 @@ export default function CommentsInboxPage() {
     list.sort((a, b) => b.newestAt - a.newestAt);
     list.forEach((g) => g.clientComments.sort((a, b) => a.createdAt - b.createdAt));
     return list;
-  }, [sourceComments, resolvedPostMap, clientFilter]);
+  }, [sourceComments, resolvedPostMap, missingIds, clientFilter]);
+
+  const orphanPostIds = useMemo(
+    () => Array.from(new Set<string>(sourceComments.map((c) => c.postId).filter((id) => missingIds.has(id) && !resolvedPostMap[id]))),
+    [sourceComments, missingIds, resolvedPostMap]
+  );
 
   const visible = groups.slice(0, visibleCount);
   const openPost = openPostId ? resolvedPostMap[openPostId] ?? null : null;
@@ -106,6 +120,53 @@ export default function CommentsInboxPage() {
     }
   };
 
+  const handleDeleteComment = async (id: string) => {
+    const ok = await confirm({
+      title: 'Smazat komentář?',
+      description: 'Komentář bude trvale odstraněn.',
+      variant: 'danger',
+    });
+    if (!ok) return;
+    try {
+      await deleteComment(id);
+      toast({ title: 'Komentář smazán', variant: 'success' });
+    } catch {
+      toast({ title: 'Nepodařilo se smazat komentář.', variant: 'error' });
+    }
+  };
+
+  const handleDeleteGroup = async (group: CommentGroup) => {
+    const ok = await confirm({
+      title: 'Smazat komentáře?',
+      description: 'Všechny komentáře a odpovědi k tomuto příspěvku budou trvale odstraněny.',
+      confirmLabel: group.deleted ? 'Odstranit' : 'Ano, smazat',
+      variant: 'danger',
+    });
+    if (!ok) return;
+    try {
+      await deletePostComments(group.postId);
+      toast({ title: 'Komentáře smazány', variant: 'success' });
+    } catch {
+      toast({ title: 'Nepodařilo se smazat komentáře.', variant: 'error' });
+    }
+  };
+
+  const handleCleanup = async () => {
+    const ok = await confirm({
+      title: 'Uklidit smazané příspěvky?',
+      description: `Komentáře ke smazaným příspěvkům (${orphanPostIds.length}) budou trvale odstraněny.`,
+      confirmLabel: 'Odstranit',
+      variant: 'danger',
+    });
+    if (!ok) return;
+    try {
+      await deletePostsComments(orphanPostIds);
+      toast({ title: 'Smazané příspěvky uklizeny', variant: 'success' });
+    } catch {
+      toast({ title: 'Nepodařilo se uklidit komentáře.', variant: 'error' });
+    }
+  };
+
   return (
     <div className="space-y-4">
       <Card>
@@ -118,7 +179,12 @@ export default function CommentsInboxPage() {
               { value: 'all', label: 'Vše' },
             ]}
           />
-          <Select value={clientFilter} onChange={(e) => setClientFilter(e.target.value)} className="sm:max-w-[220px] sm:ml-auto">
+          {orphanPostIds.length > 0 && (
+            <Button variant="secondary" size="sm" icon={Eraser} onClick={handleCleanup} className="sm:ml-auto">
+              Uklidit smazané ({orphanPostIds.length})
+            </Button>
+          )}
+          <Select value={clientFilter} onChange={(e) => setClientFilter(e.target.value)} className={`sm:max-w-[220px] ${orphanPostIds.length > 0 ? '' : 'sm:ml-auto'}`}>
             <option value="all">Všichni klienti</option>
             {sortedClients.map((c) => (
               <option key={c.id} value={c.id}>{c.name}</option>
@@ -152,6 +218,8 @@ export default function CommentsInboxPage() {
               client={clientMap[group.clientId]}
               onOpenPost={() => setOpenPostId(group.postId)}
               onResolve={() => handleResolve(group.postId)}
+              onDeleteGroup={() => handleDeleteGroup(group)}
+              onDeleteComment={handleDeleteComment}
             />
           ))}
           {visible.length < groups.length && (
@@ -188,11 +256,15 @@ function CommentGroupCard({
   client,
   onOpenPost,
   onResolve,
+  onDeleteGroup,
+  onDeleteComment,
 }: {
   group: CommentGroup;
   client?: { name: string; logoUrl?: string };
   onOpenPost: () => void;
   onResolve: () => void;
+  onDeleteGroup: () => void;
+  onDeleteComment: (id: string) => void;
   key?: React.Key;
 }) {
   const { toast } = useToast();
@@ -251,17 +323,21 @@ function CommentGroupCard({
     }
   };
 
-  const postTitle = group.post?.title ?? 'Smazaný příspěvek';
+  const postTitle = group.post?.title ?? (group.deleted ? 'Smazaný příspěvek' : 'Načítání…');
 
   return (
     <Card>
       <div className="flex items-center gap-3 px-5 py-4 border-b border-subtle-border">
         <Avatar src={client?.logoUrl} name={client?.name ?? 'Klient'} size="sm" />
         <p className="min-w-0 flex-1 font-semibold text-primary truncate">
-          {client?.name ?? 'Neznámý klient'} <span className="text-muted font-normal">·</span> {postTitle}
+          {client?.name ?? 'Neznámý klient'} <span className="text-muted font-normal">·</span>{' '}
+          <span className={group.deleted ? 'text-muted font-normal italic' : ''}>{postTitle}</span>
         </p>
         {group.post && (
           <IconButton icon={ExternalLink} label="Otevřít příspěvek" variant="ghost" size="sm" onClick={onOpenPost} />
+        )}
+        {!group.deleted && (
+          <Menu items={[{ label: 'Smazat komentáře', icon: Trash2, danger: true, onSelect: onDeleteGroup }]} />
         )}
       </div>
 
@@ -279,8 +355,17 @@ function CommentGroupCard({
           ))}
           {group.clientComments.map((comment) => (
             <div key={comment.id} className="flex flex-col items-start">
-              <div className="max-w-[85%] px-4 py-2.5 rounded-2xl rounded-tl-sm text-sm bg-subtle border border-subtle-border text-primary">
-                „{comment.text}"
+              <div className="flex items-center gap-1 max-w-full">
+                <div className="max-w-[85%] px-4 py-2.5 rounded-2xl rounded-tl-sm text-sm bg-subtle border border-subtle-border text-primary break-words">
+                  „{comment.text}"
+                </div>
+                <IconButton
+                  icon={Trash2}
+                  label="Smazat komentář"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => onDeleteComment(comment.id)}
+                />
               </div>
               <span className="text-[11px] text-muted mt-1 px-1">
                 {formatDistanceToNow(new Date(comment.createdAt), { addSuffix: true, locale: cs })}
@@ -312,16 +397,23 @@ function CommentGroupCard({
               />
               Označit jako vyřešené
             </label>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              icon={CheckCircle2}
-              loading={isResolving}
-              onClick={handleResolveClick}
-            >
-              Označit jako vyřešené
-            </Button>
+            <div className="flex items-center gap-2">
+              {group.deleted && (
+                <Button type="button" variant="primary" size="sm" icon={Trash2} onClick={onDeleteGroup}>
+                  Odstranit
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                icon={CheckCircle2}
+                loading={isResolving}
+                onClick={handleResolveClick}
+              >
+                Vyřešeno
+              </Button>
+            </div>
           </div>
         </form>
       </CardBody>

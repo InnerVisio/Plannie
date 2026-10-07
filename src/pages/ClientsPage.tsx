@@ -4,7 +4,7 @@ import { db } from '../firebase';
 import { Client } from '../types';
 import { Link } from 'react-router-dom';
 import {
-  Copy, Plus, Users, MoreVertical, CalendarDays, FileText, Trash2, Search, ChevronDown,
+  Copy, Plus, Users, MoreVertical, CalendarDays, FileText, Trash2, Pencil, Search, ChevronDown,
 } from 'lucide-react';
 import { handleFirestoreError, OperationType } from '../lib/firestore-errors';
 import { useAgencyData } from '../hooks/useAgencyData';
@@ -27,11 +27,13 @@ const PAGE_SIZE = 25;
 
 function ClientRowMenu({
   client,
+  onEdit,
   onAddEvent,
   onManageAnalytics,
   onDelete,
 }: {
   client: Client;
+  onEdit: () => void;
   onAddEvent: () => void;
   onManageAnalytics: () => void;
   onDelete: () => void;
@@ -66,6 +68,9 @@ function ClientRowMenu({
       <IconButton icon={MoreVertical} label="Další akce" variant="ghost" onClick={() => setOpen((v) => !v)} />
       {open && (
         <div className="absolute right-0 mt-1 w-56 bg-surface border border-subtle-border rounded-[var(--radius-field)] shadow-[var(--shadow-pop)] py-1.5 anim-pop z-40">
+          <button onClick={() => { setOpen(false); onEdit(); }} className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-sm font-medium text-secondary hover:bg-hover hover:text-primary transition-colors">
+            <Pencil className="w-4 h-4" /> Upravit klienta
+          </button>
           <button onClick={() => { setOpen(false); onAddEvent(); }} className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-sm font-medium text-secondary hover:bg-hover hover:text-primary transition-colors">
             <CalendarDays className="w-4 h-4" /> Přidat událost
           </button>
@@ -99,6 +104,7 @@ export default function ClientsPage() {
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   const [isAddClientOpen, setIsAddClientOpen] = useState(false);
+  const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [activeClientForPost, setActiveClientForPost] = useState<Client | null>(null);
   const [activeClientForEvent, setActiveClientForEvent] = useState<Client | null>(null);
   const [managingAnalyticsFor, setManagingAnalyticsFor] = useState<Client | null>(null);
@@ -249,6 +255,7 @@ export default function ClientsPage() {
                       </Button>
                       <ClientRowMenu
                         client={client}
+                        onEdit={() => setEditingClient(client)}
                         onAddEvent={() => setActiveClientForEvent(client)}
                         onManageAnalytics={() => setManagingAnalyticsFor(client)}
                         onDelete={() => handleDelete(client)}
@@ -270,6 +277,9 @@ export default function ClientsPage() {
       </Card>
 
       <AddClientModal open={isAddClientOpen} onClose={() => setIsAddClientOpen(false)} />
+      {editingClient && (
+        <AddClientModal key={editingClient.id} open client={editingClient} onClose={() => setEditingClient(null)} />
+      )}
 
       {activeClientForPost && (
         <AddPostModal clientId={activeClientForPost.id} onClose={() => setActiveClientForPost(null)} />

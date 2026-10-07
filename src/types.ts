@@ -7,6 +7,18 @@ export interface Client {
   createdAt: number;
   logoUrl?: string;
   brandColor?: string;
+  /** Hex like "#7C3AED"; null/absent = default monochrome portal. */
+  themeColor?: string | null;
+  /** Ordered — the order drives the legend and the stacking order in the video overview. */
+  videoCategories?: VideoCategory[];
+}
+
+export type CategoryColor = 'blue' | 'orange' | 'aqua' | 'yellow' | 'magenta' | 'green' | 'violet' | 'red';
+
+export interface VideoCategory {
+  id: string;
+  name: string;
+  color: CategoryColor;
 }
 
 export interface Post {
@@ -21,6 +33,8 @@ export interface Post {
   updatedAt: number;
   requiresAction?: boolean;
   pendingDescription?: string;
+  /** Video/reel posts only — an id from the client's videoCategories; missing or stale = "Bez kategorie". */
+  videoCategoryId?: string | null;
   comments?: {
     text: string;
     role: 'client' | 'agency';

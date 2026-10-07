@@ -24,6 +24,8 @@ import {
   totalGridHeight, topPx, layoutDayPosts,
 } from '../../lib/calendar-layout';
 import { Card, Button, IconButton, Tabs, Avatar, EmptyState } from '../ui';
+import { ThemeToggleButton } from '../layout/ThemeToggle';
+import { isValidHex } from '../../lib/theme';
 import PostCard from '../PostCard';
 import ClientPostList from '../ClientPostList';
 import DayDetailSheet from './DayDetailSheet';
@@ -32,10 +34,13 @@ import ClientPostModal from '../ClientPostModal';
 import AddPostModal from '../AddPostModal';
 import AddEventModal from '../AddEventModal';
 import ClientAnalyticsModal from '../ClientAnalyticsModal';
+import VideoOverview from '../videos/VideoOverview';
 
 const WEEKDAYS = ['Po', 'Út', 'St', 'Čt', 'Pá', 'So', 'Ne'];
 
 export type ViewMode = 'day' | 'day3' | 'week' | 'month' | 'list';
+
+type Section = 'kalendar' | 'videa';
 
 interface CalendarViewProps {
   client: Client;
@@ -46,9 +51,15 @@ interface CalendarViewProps {
    * passed as a prop from the page level rather than read from a hook here. Undefined on the
    * public portal, where no badges are shown. */
   unresolvedByPost?: Record<string, number>;
+  /** False while the public portal is still loading posts — a `?post=` deep link must not be
+   * reported as missing before the data arrives. The admin route mounts this only after loading. */
+  postsReady?: boolean;
+  /** Mounted on the public /client/ route. The owner often opens it while logged in, so this —
+   * not isAdmin — decides portal-only chrome like the theme toggle (the portal has no top bar). */
+  isPortal?: boolean;
 }
 
-export default function CalendarView({ client, posts: allPosts, isAdmin, unresolvedByPost }: CalendarViewProps) {
+export default function CalendarView({ client, posts: allPosts, isAdmin, unresolvedByPost, postsReady = true, isPortal = false }: CalendarViewProps) {
   const { currentUser } = useAuth();
   const { toast } = useToast();
   // Defence in depth: even if a caller passes unfiltered posts, drafts never render for non-admins here.
@@ -76,18 +87,39 @@ export default function CalendarView({ client, posts: allPosts, isAdmin, unresol
   const [dayDetail, setDayDetail] = useState<Date | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
 
-  // Deep-link support: the notification centre navigates here with ?post=<id> to auto-open a post.
+  const section: Section = searchParams.get('tab') === 'videa' ? 'videa' : 'kalendar';
+  const setSection = (value: Section) => {
+    const next = new URLSearchParams(searchParams);
+    if (value === 'videa') next.set('tab', 'videa');
+    else next.delete('tab');
+    setSearchParams(next, { replace: true });
+  };
+
+  // Deep links: the notification centre (admin) and shared post links (client portal) arrive with
+  // ?post=<id>. Open the post over the calendar, positioned on its date, so closing it gives context.
   useEffect(() => {
     const postId = searchParams.get('post');
     if (!postId) return;
     const target = posts.find((p) => p.id === postId);
-    if (!target) return; // posts may still be loading; retry once they arrive
-    setSelectedPost(target);
+    if (!target && !postsReady) return; // retry once the posts arrive
     const next = new URLSearchParams(searchParams);
     next.delete('post');
+    if (target) {
+      next.delete('tab');
+      setSelectedPost(target);
+      setCurrentDate(new Date(target.scheduledDate));
+      setMobileDay(new Date(target.scheduledDate));
+    } else {
+      // Deleted, or a draft the client cannot see.
+      toast({
+        title: 'Příspěvek nebyl nalezen',
+        description: 'Mohl být smazán nebo ještě není připravený ke schválení.',
+        variant: 'info',
+      });
+    }
     setSearchParams(next, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams, posts]);
+  }, [searchParams, posts, postsReady]);
 
   const currentSelectedPost = selectedPost ? posts.find((p) => p.id === selectedPost.id) ?? null : null;
 
@@ -181,7 +213,7 @@ export default function CalendarView({ client, posts: allPosts, isAdmin, unresol
     setIsAddingPost(true);
   };
 
-  const brandColor = getBrandColor(client.brandColor);
+  const brandColor = client.themeColor && isValidHex(client.themeColor) ? client.themeColor : getBrandColor(client.brandColor);
 
   return (
     <div className="space-y-4 sm:space-y-6">
@@ -197,6 +229,7 @@ export default function CalendarView({ client, posts: allPosts, isAdmin, unresol
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isPortal && <ThemeToggleButton />}
             <Button variant="secondary" icon={FileText} onClick={() => setIsAnalyticsOpen(true)}>
               Analytika
             </Button>
@@ -209,133 +242,146 @@ export default function CalendarView({ client, posts: allPosts, isAdmin, unresol
         </div>
       </Card>
 
-      <div className="flex flex-col lg:flex-row gap-6">
-        <div className="flex-1 min-w-0">
-          <Card className="overflow-hidden">
-            {/* Controls */}
-            <div className="flex flex-col gap-3 px-4 sm:px-6 py-4 border-b border-subtle-border">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-3 min-w-0">
-                  {viewMode !== 'list' && (
-                    <div className="flex items-center bg-subtle rounded-full p-1 shrink-0">
-                      <IconButton icon={ChevronLeft} label="Předchozí" size="sm" variant="ghost" onClick={prevPeriod} />
-                      <button
-                        onClick={() => setCurrentDate(new Date())}
-                        className="px-2.5 h-7 text-xs font-bold text-secondary hover:text-primary rounded-full transition-colors"
-                      >
-                        Dnes
-                      </button>
-                      <IconButton icon={ChevronRight} label="Další" size="sm" variant="ghost" onClick={nextPeriod} />
+      <Tabs
+        value={section}
+        onChange={(v) => setSection(v as Section)}
+        items={[
+          { value: 'kalendar', label: 'Kalendář' },
+          { value: 'videa', label: 'Videa' },
+        ]}
+      />
+
+      {section === 'videa' ? (
+        <VideoOverview client={client} isAdmin={isAdmin} />
+      ) : (
+        <div className="flex flex-col lg:flex-row gap-6">
+          <div className="flex-1 min-w-0">
+            <Card className="overflow-hidden">
+              {/* Controls */}
+              <div className="flex flex-col gap-3 px-4 sm:px-6 py-4 border-b border-subtle-border">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {viewMode !== 'list' && (
+                      <div className="flex items-center bg-subtle rounded-full p-1 shrink-0">
+                        <IconButton icon={ChevronLeft} label="Předchozí" size="sm" variant="ghost" onClick={prevPeriod} />
+                        <button
+                          onClick={() => setCurrentDate(new Date())}
+                          className="px-2.5 h-7 text-xs font-bold text-secondary hover:text-primary rounded-full transition-colors"
+                        >
+                          Dnes
+                        </button>
+                        <IconButton icon={ChevronRight} label="Další" size="sm" variant="ghost" onClick={nextPeriod} />
+                      </div>
+                    )}
+                    <h2 className="text-base sm:text-lg font-bold text-primary tracking-tight capitalize truncate">
+                      {headerTitle}
+                    </h2>
+                  </div>
+                  {isAdmin && (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Button size="sm" variant="secondary" icon={CalendarDays} onClick={() => setIsAddingEvent(true)}>
+                        <span className="hidden sm:inline">Událost</span>
+                      </Button>
+                      <Button size="sm" variant="primary" icon={Plus} onClick={() => setIsAddingPost(true)}>
+                        <span className="hidden sm:inline">Příspěvek</span>
+                      </Button>
                     </div>
                   )}
-                  <h2 className="text-base sm:text-lg font-bold text-primary tracking-tight capitalize truncate">
-                    {headerTitle}
-                  </h2>
                 </div>
-                {isAdmin && (
-                  <div className="flex items-center gap-2 shrink-0">
-                    <Button size="sm" variant="secondary" icon={CalendarDays} onClick={() => setIsAddingEvent(true)}>
-                      <span className="hidden sm:inline">Událost</span>
-                    </Button>
-                    <Button size="sm" variant="primary" icon={Plus} onClick={() => setIsAddingPost(true)}>
-                      <span className="hidden sm:inline">Příspěvek</span>
-                    </Button>
-                  </div>
-                )}
+
+                <Tabs
+                  value={viewMode}
+                  onChange={(v) => setViewMode(v as ViewMode)}
+                  items={[
+                    { value: 'day', label: 'Den' },
+                    { value: 'day3', label: '3 dny' },
+                    { value: 'week', label: 'Týden' },
+                    { value: 'month', label: 'Měsíc' },
+                    { value: 'list', label: 'Seznam' },
+                  ]}
+                  className="w-full sm:w-auto sm:self-end"
+                />
               </div>
 
-              <Tabs
-                value={viewMode}
-                onChange={(v) => setViewMode(v as ViewMode)}
-                items={[
-                  { value: 'day', label: 'Den' },
-                  { value: 'day3', label: '3 dny' },
-                  { value: 'week', label: 'Týden' },
-                  { value: 'month', label: 'Měsíc' },
-                  { value: 'list', label: 'Seznam' },
-                ]}
-                className="w-full sm:w-auto sm:self-end"
-              />
-            </div>
-
-            {viewMode === 'month' && (
-              <MonthGrid
-                days={calendarDays}
-                monthStart={monthStart}
-                posts={posts}
-                now={now}
-                unresolvedByPost={unresolvedByPost}
-                getPostsForDay={getPostsForDay}
-                isAdmin={isAdmin}
-                onOpenAddPost={openAddPostAt}
-                onPostClick={setSelectedPost}
-                onOpenDayDetail={setDayDetail}
-                onDropPost={handleRescheduleDrop}
-              />
-            )}
-
-            {(viewMode === 'day' || viewMode === 'day3' || viewMode === 'week') && (
-              <WeekView
-                days={calendarDays}
-                dayCount={calendarDays.length}
-                posts={posts}
-                isAdmin={isAdmin}
-                unresolvedByPost={unresolvedByPost}
-                onOpenAddPost={openAddPostAt}
-                onPostClick={setSelectedPost}
-                mobileDay={mobileDay}
-                setMobileDay={setMobileDay}
-                onDropPost={handleRescheduleDrop}
-              />
-            )}
-
-
-            {viewMode === 'list' && (
-              <div className="p-4 sm:p-6">
-                <ClientPostList posts={posts} now={now} unresolvedByPost={unresolvedByPost} onPostClick={setSelectedPost} />
-              </div>
-            )}
-          </Card>
-        </div>
-
-        {/* Upcoming rail */}
-        <div className="w-full lg:w-80 shrink-0">
-          <Card className="p-5 lg:sticky lg:top-6">
-            <h3 className="font-bold text-primary tracking-tight mb-4 flex items-center gap-2 text-sm">
-              <CalendarDays className="w-4 h-4 text-secondary" /> Nadcházející
-              {combinedUpcoming.length > 0 && (
-                <span className="inline-flex items-center justify-center h-5 min-w-5 px-1.5 rounded-full bg-subtle text-muted text-[11px] font-bold">
-                  {combinedUpcoming.length}
-                </span>
+              {viewMode === 'month' && (
+                <MonthGrid
+                  days={calendarDays}
+                  monthStart={monthStart}
+                  posts={posts}
+                  now={now}
+                  unresolvedByPost={unresolvedByPost}
+                  getPostsForDay={getPostsForDay}
+                  isAdmin={isAdmin}
+                  onOpenAddPost={openAddPostAt}
+                  onPostClick={setSelectedPost}
+                  onOpenDayDetail={setDayDetail}
+                  onDropPost={handleRescheduleDrop}
+                />
               )}
-            </h3>
-            {combinedUpcoming.length === 0 ? (
-              <p className="text-sm text-secondary">Nic není v plánu.</p>
-            ) : (
-              <div className="space-y-2.5">
-                {combinedUpcoming.slice(0, 7).map((item) => {
-                  const meta = getPostMeta(item);
-                  return (
-                    <button
-                      key={item.id}
-                      onClick={() => setSelectedPost(item)}
-                      className="w-full text-left p-3 bg-subtle hover:bg-hover rounded-[var(--radius-field)] transition-colors"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-sm font-semibold text-primary line-clamp-2 leading-snug">{item.title}</span>
-                        <meta.Icon className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: meta.fg }} />
-                      </div>
-                      <p className="text-xs text-secondary mt-1">
-                        {format(new Date(item.scheduledDate), "d. MMMM 'v' H:mm", { locale: cs })}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </Card>
+
+              {(viewMode === 'day' || viewMode === 'day3' || viewMode === 'week') && (
+                <WeekView
+                  days={calendarDays}
+                  dayCount={calendarDays.length}
+                  posts={posts}
+                  isAdmin={isAdmin}
+                  unresolvedByPost={unresolvedByPost}
+                  onOpenAddPost={openAddPostAt}
+                  onPostClick={setSelectedPost}
+                  mobileDay={mobileDay}
+                  setMobileDay={setMobileDay}
+                  onDropPost={handleRescheduleDrop}
+                />
+              )}
+
+
+              {viewMode === 'list' && (
+                <div className="p-4 sm:p-6">
+                  <ClientPostList posts={posts} now={now} unresolvedByPost={unresolvedByPost} onPostClick={setSelectedPost} />
+                </div>
+              )}
+            </Card>
+          </div>
+
+          {/* Upcoming rail */}
+          <div className="w-full lg:w-80 shrink-0">
+            <Card className="p-5 lg:sticky lg:top-6">
+              <h3 className="font-bold text-primary tracking-tight mb-4 flex items-center gap-2 text-sm">
+                <CalendarDays className="w-4 h-4 text-secondary" /> Nadcházející
+                {combinedUpcoming.length > 0 && (
+                  <span className="inline-flex items-center justify-center h-5 min-w-5 px-1.5 rounded-full bg-subtle text-muted text-[11px] font-bold">
+                    {combinedUpcoming.length}
+                  </span>
+                )}
+              </h3>
+              {combinedUpcoming.length === 0 ? (
+                <p className="text-sm text-secondary">Nic není v plánu.</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {combinedUpcoming.slice(0, 7).map((item) => {
+                    const meta = getPostMeta(item);
+                    return (
+                      <button
+                        key={item.id}
+                        onClick={() => setSelectedPost(item)}
+                        className="w-full text-left p-3 bg-subtle hover:bg-hover rounded-[var(--radius-field)] transition-colors"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-sm font-semibold text-primary line-clamp-2 leading-snug">{item.title}</span>
+                          <meta.Icon className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: meta.fg }} />
+                        </div>
+                        <p className="text-xs text-secondary mt-1">
+                          {format(new Date(item.scheduledDate), "d. MMMM 'v' H:mm", { locale: cs })}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </Card>
+          </div>
         </div>
-      </div>
+      )}
 
       {currentSelectedPost && (
         currentUser ? (

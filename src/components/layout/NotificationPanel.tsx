@@ -2,12 +2,14 @@ import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { formatDistanceToNow } from 'date-fns';
 import { cs } from 'date-fns/locale';
-import { Bell } from 'lucide-react';
+import { doc, getDoc } from 'firebase/firestore';
+import { Bell, X } from 'lucide-react';
+import { db } from '../../firebase';
 import { useActivity } from '../../hooks/useActivity';
 import { useAgencyData } from '../../hooks/useAgencyData';
 import { useToast } from '../../contexts/ToastContext';
 import { describeActivity } from '../../lib/activity';
-import { Avatar, EmptyState } from '../ui';
+import { Avatar, EmptyState, IconButton } from '../ui';
 import type { Activity } from '../../types';
 
 interface NotificationPanelProps {
@@ -17,44 +19,68 @@ interface NotificationPanelProps {
 }
 
 export default function NotificationPanel({ onNavigateAway, onViewAll, showHeader = true }: NotificationPanelProps) {
-  const { activity, unreadCount, loading, markRead, markAllRead } = useActivity();
-  const { clientMap, posts } = useAgencyData();
+  const { activity, unreadCount, loading, markRead, markAllRead, deleteActivity, deleteRead } = useActivity();
+  const { clientMap } = useAgencyData();
   const { toast } = useToast();
   const navigate = useNavigate();
 
+  const readCount = activity.length - unreadCount;
+
   const handleRowClick = async (item: Activity) => {
     await markRead(item.id);
+    // Check Firestore rather than the 6-month in-memory window, so older posts still open.
+    let exists = false;
+    try {
+      exists = (await getDoc(doc(db, 'posts', item.postId))).exists();
+    } catch {
+      exists = false;
+    }
     onNavigateAway();
-    const post = posts.find((p) => p.id === item.postId);
-    if (!post) {
-      toast({ title: 'Příspěvek již neexistuje', variant: 'error' });
+    if (!exists) {
+      toast({ title: 'Příspěvek už neexistuje', variant: 'error' });
       return;
     }
     navigate(`/kalendar/${item.clientId}?post=${item.postId}`);
   };
 
+  const handleDelete = async (id: string) => {
+    try {
+      await deleteActivity(id);
+    } catch {
+      toast({ title: 'Nepodařilo se smazat oznámení.', variant: 'error' });
+    }
+  };
+
+  const handleDeleteRead = async () => {
+    try {
+      await deleteRead();
+    } catch {
+      toast({ title: 'Nepodařilo se smazat oznámení.', variant: 'error' });
+    }
+  };
+
+  const actionClass = 'text-xs font-semibold text-secondary hover:text-primary transition-colors';
+  const headerActions = (
+    <div className="flex items-center gap-3">
+      {readCount > 0 && (
+        <button onClick={handleDeleteRead} className={actionClass}>Smazat přečtená</button>
+      )}
+      {unreadCount > 0 && (
+        <button onClick={() => markAllRead()} className={actionClass}>Označit vše jako přečtené</button>
+      )}
+    </div>
+  );
+
   return (
     <div className="flex flex-col max-h-[480px]">
       {showHeader ? (
-        <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-subtle-border">
+        <div className="shrink-0 flex items-center justify-between gap-2 px-4 py-3 border-b border-subtle-border">
           <h3 className="font-bold text-primary text-sm">Oznámení</h3>
-          {unreadCount > 0 && (
-            <button
-              onClick={() => markAllRead()}
-              className="text-xs font-semibold text-secondary hover:text-primary transition-colors"
-            >
-              Označit vše jako přečtené
-            </button>
-          )}
+          {headerActions}
         </div>
-      ) : unreadCount > 0 ? (
+      ) : unreadCount > 0 || readCount > 0 ? (
         <div className="shrink-0 flex items-center justify-end px-4 py-2.5 border-b border-subtle-border">
-          <button
-            onClick={() => markAllRead()}
-            className="text-xs font-semibold text-secondary hover:text-primary transition-colors"
-          >
-            Označit vše jako přečtené
-          </button>
+          {headerActions}
         </div>
       ) : null}
 
@@ -71,10 +97,13 @@ export default function NotificationPanel({ onNavigateAway, onViewAll, showHeade
             const client = clientMap[item.clientId];
             const text = describeActivity(item);
             return (
-              <button
+              <div
                 key={item.id}
+                className={`flex items-start border-b border-subtle-border transition-colors hover:bg-hover ${unread ? 'bg-subtle' : ''}`}
+              >
+              <button
                 onClick={() => handleRowClick(item)}
-                className={`w-full text-left flex items-start gap-3 px-4 py-3 border-b border-subtle-border transition-colors hover:bg-hover ${unread ? 'bg-subtle' : ''}`}
+                className="min-w-0 flex-1 text-left flex items-start gap-3 pl-4 py-3"
               >
                 <span className="relative shrink-0 mt-0.5">
                   <Avatar src={client?.logoUrl} name={client?.name ?? item.clientName} size="sm" />
@@ -95,6 +124,15 @@ export default function NotificationPanel({ onNavigateAway, onViewAll, showHeade
                   {formatDistanceToNow(new Date(item.createdAt), { addSuffix: true, locale: cs })}
                 </span>
               </button>
+              <IconButton
+                icon={X}
+                label="Smazat oznámení"
+                variant="ghost"
+                size="sm"
+                className="shrink-0 mt-1.5 mr-1"
+                onClick={() => handleDelete(item.id)}
+              />
+              </div>
             );
           })
         )}

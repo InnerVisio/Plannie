@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { collection, doc, limit, onSnapshot, orderBy, query, updateDoc, writeBatch } from 'firebase/firestore';
+import { collection, deleteDoc, doc, limit, onSnapshot, orderBy, query, updateDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { Activity } from '../types';
 import { handleFirestoreError, OperationType } from '../lib/firestore-errors';
@@ -10,6 +10,9 @@ interface ActivityContextValue {
   loading: boolean;
   markRead: (id: string) => Promise<void>;
   markAllRead: () => Promise<void>;
+  /** Throw on failure so call sites can toast. */
+  deleteActivity: (id: string) => Promise<void>;
+  deleteRead: () => Promise<void>;
 }
 
 const ActivityContext = createContext<ActivityContextValue>({
@@ -18,6 +21,8 @@ const ActivityContext = createContext<ActivityContextValue>({
   loading: true,
   markRead: async () => {},
   markAllRead: async () => {},
+  deleteActivity: async () => {},
+  deleteRead: async () => {},
 });
 
 export const useActivity = () => useContext(ActivityContext);
@@ -65,12 +70,36 @@ export const ActivityProvider = ({ children }: { children: React.ReactNode }) =>
     }
   };
 
+  const deleteActivity = async (id: string) => {
+    try {
+      await deleteDoc(doc(db, 'activity', id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `activity/${id}`);
+      throw error;
+    }
+  };
+
+  const deleteRead = async () => {
+    const read = activity.filter((a) => !!a.readAt);
+    if (read.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      read.forEach((a) => batch.delete(doc(db, 'activity', a.id)));
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, 'activity');
+      throw error;
+    }
+  };
+
   const value = useMemo<ActivityContextValue>(() => ({
     activity,
     unreadCount: activity.filter((a) => !a.readAt).length,
     loading,
     markRead,
     markAllRead,
+    deleteActivity,
+    deleteRead,
   }), [activity, loading]);
 
   return <ActivityContext.Provider value={value}>{children}</ActivityContext.Provider>;

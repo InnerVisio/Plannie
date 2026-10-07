@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { collection, doc, getDoc, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { formatDistanceToNow } from 'date-fns';
 import { cs } from 'date-fns/locale';
-import { Bell } from 'lucide-react';
+import { Bell, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { db } from '../firebase';
 import type { Activity } from '../types';
@@ -11,11 +11,11 @@ import { describeActivity } from '../lib/activity';
 import { useAgencyData } from '../hooks/useAgencyData';
 import { useActivity } from '../hooks/useActivity';
 import { useToast } from '../contexts/ToastContext';
-import { Card, CardHeader, CardBody, Select, Avatar, EmptyState, SkeletonRow } from '../components/ui';
+import { Card, CardHeader, CardBody, Select, Avatar, EmptyState, SkeletonRow, IconButton, Button } from '../components/ui';
 
 export default function ActivityPage() {
-  const { clientMap, clients, posts } = useAgencyData();
-  const { markRead } = useActivity();
+  const { clientMap, clients } = useAgencyData();
+  const { markRead, deleteActivity, deleteRead } = useActivity();
   const { toast } = useToast();
   const navigate = useNavigate();
   const [clientFilter, setClientFilter] = useState('all');
@@ -45,13 +45,36 @@ export default function ActivityPage() {
 
   const handleRowClick = async (item: Activity) => {
     await markRead(item.id);
-    const post = posts.find((p) => p.id === item.postId);
-    if (!post) {
-      toast({ title: 'Příspěvek již neexistuje', variant: 'error' });
+    let exists = false;
+    try {
+      exists = (await getDoc(doc(db, 'posts', item.postId))).exists();
+    } catch {
+      exists = false;
+    }
+    if (!exists) {
+      toast({ title: 'Příspěvek už neexistuje', variant: 'error' });
       return;
     }
     navigate(`/kalendar/${item.clientId}?post=${item.postId}`);
   };
+
+  const handleDelete = async (id: string) => {
+    try {
+      await deleteActivity(id);
+    } catch {
+      toast({ title: 'Nepodařilo se smazat oznámení.', variant: 'error' });
+    }
+  };
+
+  const handleDeleteRead = async () => {
+    try {
+      await deleteRead();
+    } catch {
+      toast({ title: 'Nepodařilo se smazat oznámení.', variant: 'error' });
+    }
+  };
+
+  const hasRead = activity.some((a) => !!a.readAt);
 
   return (
     <Card>
@@ -59,12 +82,15 @@ export default function ActivityPage() {
         title="Aktivita"
         count={filtered.length}
         actions={
+          <div className="flex items-center gap-2">
+            {hasRead && <Button variant="ghost" size="sm" onClick={handleDeleteRead}>Smazat přečtená</Button>}
           <Select value={clientFilter} onChange={(e) => setClientFilter(e.target.value)} className="w-auto min-w-[160px]">
             <option value="all">Všichni klienti</option>
             {[...clients].sort((a, b) => a.name.localeCompare(b.name, 'cs')).map((c) => (
               <option key={c.id} value={c.id}>{c.name}</option>
             ))}
           </Select>
+          </div>
         }
       />
       <CardBody className="p-0">
@@ -83,10 +109,13 @@ export default function ActivityPage() {
               const client = clientMap[item.clientId];
               const text = describeActivity(item);
               return (
-                <button
+                <div
                   key={item.id}
+                  className={`flex items-start transition-colors hover:bg-hover ${unread ? 'bg-subtle' : ''}`}
+                >
+                <button
                   onClick={() => handleRowClick(item)}
-                  className={`w-full text-left flex items-start gap-3 px-5 py-4 transition-colors hover:bg-hover ${unread ? 'bg-subtle' : ''}`}
+                  className="min-w-0 flex-1 text-left flex items-start gap-3 pl-5 py-4"
                 >
                   <span className="relative shrink-0 mt-0.5">
                     <Avatar src={client?.logoUrl} name={client?.name ?? item.clientName} size="sm" />
@@ -107,6 +136,15 @@ export default function ActivityPage() {
                     {formatDistanceToNow(new Date(item.createdAt), { addSuffix: true, locale: cs })}
                   </span>
                 </button>
+                <IconButton
+                  icon={X}
+                  label="Smazat oznámení"
+                  variant="ghost"
+                  size="sm"
+                  className="shrink-0 mt-2.5 mr-2"
+                  onClick={() => handleDelete(item.id)}
+                />
+                </div>
               );
             })}
           </div>

@@ -6,6 +6,7 @@ import { handleFirestoreError, OperationType } from '../lib/firestore-errors';
 import { useToast } from '../contexts/ToastContext';
 import { Post } from '../types';
 import { Modal, Button, Input, Textarea, Select } from './ui';
+import { useAgencyData } from '../hooks/useAgencyData';
 
 interface EditPostModalProps {
   post: Post;
@@ -26,6 +27,9 @@ export default function EditPostModal({ post, onClose }: EditPostModalProps) {
   const [description, setDescription] = useState(post.description || '');
   const [mediaUrls, setMediaUrls] = useState<string[]>(post.mediaUrls?.length ? post.mediaUrls : ['']);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const categories = useAgencyData().clientMap[post.clientId]?.videoCategories ?? [];
+  const [videoCategoryId, setVideoCategoryId] = useState(post.videoCategoryId ?? '');
+  const isVideoType = postType === 'video' || postType === 'reel';
 
   // If the post's existing type isn't one of the three editable options (e.g. 'carousel',
   // 'image', 'reel' created elsewhere), keep it as a fourth option so saving doesn't
@@ -45,6 +49,7 @@ export default function EditPostModal({ post, onClose }: EditPostModalProps) {
         mediaUrls: mediaUrls.filter((url) => url.trim() !== ''),
         scheduledDate: new Date(scheduledDate).getTime(),
         updatedAt: Date.now(),
+        ...(isVideoType ? { videoCategoryId: videoCategoryId || null } : {}),
       });
       toast({ title: 'Příspěvek upraven', variant: 'success' });
       onClose();
@@ -88,6 +93,15 @@ export default function EditPostModal({ post, onClose }: EditPostModalProps) {
             {needsExtraOption && <option value={post.postType}>{post.postType}</option>}
           </Select>
         </div>
+
+        {isVideoType && categories.length > 0 && (
+          <Select label="Kategorie videa" value={videoCategoryId} onChange={(e) => setVideoCategoryId(e.target.value)}>
+            <option value="">Bez kategorie</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>{c.name}</option>
+            ))}
+          </Select>
+        )}
 
         <Textarea
           label="Popisek příspěvku"

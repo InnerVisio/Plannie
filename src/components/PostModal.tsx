@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { doc, updateDoc, deleteDoc, collection, addDoc, query, where, onSnapshot, writeBatch } from 'firebase/firestore';
+import { doc, deleteDoc, updateDoc, collection, addDoc, query, where, onSnapshot, writeBatch, getDocs } from 'firebase/firestore';
 import { db } from '../firebase';
 import { Post, Client, Comment } from '../types';
 import { useAuth } from '../contexts/AuthContext';
 import {
   Send, MessageSquare, Check, XCircle, ArrowRight, Clock, Trash2, Pencil,
-  AlertCircle, CheckCircle2, Calendar, ChevronLeft, ChevronRight, EyeOff, Undo2,
-  Copy, CalendarClock,
+  AlertCircle, CheckCircle2, Calendar, EyeOff, Undo2,
+  Copy, CalendarClock, Link2, ImageOff,
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { cs } from 'date-fns/locale';
@@ -18,9 +18,10 @@ import CopyTextButton from './CopyTextButton';
 import DuplicatePostModal from './DuplicatePostModal';
 import MovePostModal from './MovePostModal';
 import { getGoogleCalendarUrl } from '../lib/calendar';
-import { getEmbedUrl } from '../lib/media';
 import { logActivity } from '../lib/activity';
-import { Modal, Button, IconButton, Textarea } from './ui';
+import { Modal, Button, IconButton, Textarea, Menu } from './ui';
+import MediaViewer from './media/MediaViewer';
+import { useSharePost } from '../hooks/useSharePost';
 
 interface PostModalProps {
   post: Post;
@@ -32,10 +33,10 @@ export default function PostModal({ post, client, onClose }: PostModalProps) {
   const { currentUser } = useAuth();
   const { toast } = useToast();
   const confirm = useConfirm();
+  const sharePost = useSharePost();
   const [description, setDescription] = useState(post.description || '');
   const [isSavingDesc, setIsSavingDesc] = useState(false);
   const [isProcessingPending, setIsProcessingPending] = useState(false);
-  const [currentMediaIndex, setCurrentMediaIndex] = useState(0);
 
   const [comments, setComments] = useState<Comment[]>([]);
   const [newComment, setNewComment] = useState('');
@@ -46,7 +47,7 @@ export default function PostModal({ post, client, onClose }: PostModalProps) {
   const [isDuplicating, setIsDuplicating] = useState(false);
   const [isMoving, setIsMoving] = useState(false);
 
-  const commentsEndRef = useRef<HTMLDivElement>(null);
+  const commentsBoxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const q = query(collection(db, 'comments'), where('postId', '==', post.id));
@@ -56,7 +57,12 @@ export default function PostModal({ post, client, onClose }: PostModalProps) {
       // Sort on the client side to avoid requiring a Firestore composite index
       commentsData.sort((a, b) => a.createdAt - b.createdAt);
       setComments(commentsData);
-      setTimeout(() => commentsEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 100);
+      // Scroll only the comment list — scrollIntoView would also scroll the modal body and open
+      // the post scrolled past its media on phones.
+      setTimeout(() => {
+        const box = commentsBoxRef.current;
+        box?.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
+      }, 100);
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, 'comments');
     });
@@ -220,6 +226,20 @@ export default function PostModal({ post, client, onClose }: PostModalProps) {
     try {
       await deleteDoc(doc(db, 'posts', post.id));
       onClose();
+      // Best-effort cleanup so the comment inbox and notifications don't keep orphans. Separate
+      // from the post delete: if rules ever refuse it, the post must still be gone.
+      try {
+        const [commentsSnap, activitySnap] = await Promise.all([
+          getDocs(query(collection(db, 'comments'), where('postId', '==', post.id))),
+          getDocs(query(collection(db, 'activity'), where('postId', '==', post.id))),
+        ]);
+        const batch = writeBatch(db);
+        commentsSnap.docs.forEach((d) => batch.delete(d.ref));
+        activitySnap.docs.forEach((d) => batch.delete(d.ref));
+        if (!commentsSnap.empty || !activitySnap.empty) await batch.commit();
+      } catch (cleanupError) {
+        handleFirestoreError(cleanupError, OperationType.DELETE, `comments?postId=${post.id}`);
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, 'posts');
       toast({ title: 'Nepodařilo se smazat příspěvek.', variant: 'error' });
@@ -246,15 +266,14 @@ export default function PostModal({ post, client, onClose }: PostModalProps) {
     return <MovePostModal post={post} onClose={() => setIsMoving(false)} />;
   }
 
-  const mediaUrls = post.mediaUrls ?? [];
-  const isVideo = post.postType === 'video' || post.postType === 'reel';
+  const hasMedia = (post.mediaUrls ?? []).length > 0;
 
   return (
     <Modal
       open
       onClose={onClose}
       title={post.title}
-      size="md"
+      size={hasMedia ? 'lg' : 'md'}
       subtitle={
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <span>Naplánováno na {format(new Date(post.scheduledDate), "d. MMMM yyyy 'v' H:mm", { locale: cs })}</span>
@@ -272,19 +291,18 @@ export default function PostModal({ post, client, onClose }: PostModalProps) {
       headerActions={
         currentUser ? (
           <>
-            <a
-              href={getGoogleCalendarUrl(post, client?.name || 'Klient')}
-              target="_blank"
-              rel="noopener noreferrer"
-              title="Přidat do Google Kalendáře"
-              aria-label="Přidat do Google Kalendáře"
-              className="w-10 h-10 rounded-full inline-flex items-center justify-center text-secondary hover:bg-hover hover:text-primary transition-colors shrink-0"
-            >
-              <Calendar className="w-[18px] h-[18px]" />
-            </a>
-            <IconButton icon={Copy} label="Duplikovat příspěvek" variant="ghost" onClick={() => setIsDuplicating(true)} />
+            <IconButton icon={Link2} label="Sdílet odkaz na příspěvek" variant="ghost" onClick={() => sharePost(client, post)} />
             <IconButton icon={Pencil} label="Upravit příspěvek" variant="ghost" onClick={() => setIsEditing(true)} />
-            <IconButton icon={Trash2} label="Smazat příspěvek" variant="danger" onClick={handleDelete} disabled={isDeleting} />
+            <Menu
+              label="Další akce"
+              width={256}
+              items={[
+                { label: 'Přidat do Google Kalendáře', icon: Calendar, href: getGoogleCalendarUrl(post, client?.name || 'Klient') },
+                { label: 'Duplikovat', icon: Copy, onSelect: () => setIsDuplicating(true) },
+                'divider',
+                { label: 'Smazat příspěvek', icon: Trash2, danger: true, disabled: isDeleting, onSelect: handleDelete },
+              ]}
+            />
           </>
         ) : undefined
       }
@@ -339,168 +357,123 @@ export default function PostModal({ post, client, onClose }: PostModalProps) {
           </div>
         )}
 
-        {/* Media */}
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Náhled média</h3>
-            {mediaUrls.length > 0 && (
-              <a
-                href={mediaUrls[currentMediaIndex]}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-xs font-bold text-secondary bg-subtle hover:bg-hover px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
-              >
-                <ArrowRight className="w-3.5 h-3.5" /> Otevřít zdroj
-              </a>
-            )}
-          </div>
-
-          {mediaUrls.length > 0 ? (
-            <div className="relative group">
-              <div className={`relative w-full ${isVideo ? 'h-[420px]' : 'h-[320px]'} sm:h-auto sm:aspect-video rounded-[var(--radius-field)] bg-subtle overflow-hidden border border-subtle-border`}>
-                <iframe
-                  key={currentMediaIndex}
-                  src={`${getEmbedUrl(mediaUrls[currentMediaIndex])}${getEmbedUrl(mediaUrls[currentMediaIndex]).includes('?') ? '&' : '?'}playsinline=1`}
-                  className="border-0 absolute top-0 left-0 w-[200%] h-[200%] scale-50 origin-top-left sm:relative sm:w-full sm:h-full sm:scale-100 sm:origin-center"
-                  referrerPolicy="no-referrer"
-                  allowFullScreen
-                  allow="fullscreen"
-                />
-              </div>
-
-              {mediaUrls.length > 1 && (
-                <>
-                  <button
-                    onClick={(e) => { e.stopPropagation(); setCurrentMediaIndex((p) => (p > 0 ? p - 1 : mediaUrls.length - 1)); }}
-                    className="absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-full bg-surface/90 text-secondary shadow-[var(--shadow-pop)] opacity-0 group-hover:opacity-100 transition-opacity hover:text-primary"
-                  >
-                    <ChevronLeft className="w-5 h-5" />
-                  </button>
-                  <button
-                    onClick={(e) => { e.stopPropagation(); setCurrentMediaIndex((p) => (p < mediaUrls.length - 1 ? p + 1 : 0)); }}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-full bg-surface/90 text-secondary shadow-[var(--shadow-pop)] opacity-0 group-hover:opacity-100 transition-opacity hover:text-primary"
-                  >
-                    <ChevronRight className="w-5 h-5" />
-                  </button>
-                  <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 bg-black/40 px-2.5 py-1.5 rounded-full backdrop-blur-sm">
-                    {mediaUrls.map((_, idx) => (
-                      <div key={idx} className={`w-1.5 h-1.5 rounded-full transition-all ${idx === currentMediaIndex ? 'bg-white scale-110' : 'bg-white/40'}`} />
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-          ) : (
-            <div className="w-full aspect-video rounded-[var(--radius-field)] bg-subtle border-2 border-dashed border-subtle-border flex flex-col items-center justify-center text-muted">
-              <Clock className="w-10 h-10 mb-2 opacity-40" />
-              <p className="text-sm">Nebyl poskytnut odkaz na média</p>
+        <div className={hasMedia ? 'grid gap-6 md:grid-cols-[340px_minmax(0,1fr)] md:items-start' : ''}>
+          {hasMedia && (
+            <div className="md:sticky md:top-0 min-w-0">
+              <MediaViewer urls={post.mediaUrls} postType={post.postType} isAdmin={!!currentUser} />
             </div>
           )}
-        </section>
 
-        <hr className="border-subtle-border" />
-
-        {/* Description */}
-        <section className="space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Popisek příspěvku</h3>
-            <CopyTextButton text={description} label="Kopírovat popisek" />
-          </div>
-
-          {post.pendingDescription && (
-            <div className="rounded-[var(--radius-field)] overflow-hidden border" style={{ borderColor: 'var(--status-review-bg)' }}>
-              <div className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2" style={{ background: 'var(--status-review-bg)' }}>
-                <div className="flex items-center gap-2 text-xs font-black uppercase tracking-widest" style={{ color: 'var(--status-review-fg)' }}>
-                  <Clock className="w-3.5 h-3.5" /> Klient navrhuje změnu popisku
-                </div>
-                <div className="flex items-center gap-2">
-                  <IconButton icon={XCircle} label="Odmítnout změnu" size="sm" variant="ghost" onClick={handleRejectPending} disabled={isProcessingPending} />
-                  <IconButton icon={Check} label="Schválit změnu" size="sm" variant="ghost" onClick={handleApprovePending} disabled={isProcessingPending} />
-                </div>
+          <div className="space-y-6 min-w-0">
+            {!hasMedia && post.postType !== 'event' && (
+              <div className="rounded-[var(--radius-field)] border border-dashed border-subtle-border px-4 py-3 text-sm text-secondary flex items-center gap-2.5">
+                <ImageOff className="w-4 h-4 shrink-0" />
+                <span>Zatím bez média{currentUser ? ' — přidejte odkaz přes Upravit.' : ''}</span>
               </div>
-              <div className="p-4 space-y-3" style={{ background: 'var(--status-review-bg)' }}>
-                <p className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--status-review-fg)' }}>Navrhovaný text:</p>
-                <div className="text-sm bg-surface/50 p-3 rounded-[var(--radius-field)] whitespace-pre-wrap italic" style={{ color: 'var(--status-review-fg)' }}>
-                  {post.pendingDescription}
+            )}
+
+            {/* Description */}
+            <section className="space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Popisek příspěvku</h3>
+                <CopyTextButton text={description} label="Kopírovat popisek" />
+              </div>
+
+              {post.pendingDescription && (
+                <div className="rounded-[var(--radius-field)] overflow-hidden border" style={{ borderColor: 'var(--status-review-bg)' }}>
+                  <div className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2" style={{ background: 'var(--status-review-bg)' }}>
+                    <div className="flex items-center gap-2 text-xs font-black uppercase tracking-widest" style={{ color: 'var(--status-review-fg)' }}>
+                      <Clock className="w-3.5 h-3.5" /> Klient navrhuje změnu popisku
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <IconButton icon={XCircle} label="Odmítnout změnu" size="sm" variant="ghost" onClick={handleRejectPending} disabled={isProcessingPending} />
+                      <IconButton icon={Check} label="Schválit změnu" size="sm" variant="ghost" onClick={handleApprovePending} disabled={isProcessingPending} />
+                    </div>
+                  </div>
+                  <div className="p-4 space-y-3" style={{ background: 'var(--status-review-bg)' }}>
+                    <p className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--status-review-fg)' }}>Navrhovaný text:</p>
+                    <div className="text-sm bg-surface/50 p-3 rounded-[var(--radius-field)] whitespace-pre-wrap italic" style={{ color: 'var(--status-review-fg)' }}>
+                      {post.pendingDescription}
+                    </div>
+                    <Button size="sm" fullWidth loading={isProcessingPending} onClick={handleApprovePending} icon={ArrowRight}>
+                      Schválit navrhovanou změnu
+                    </Button>
+                  </div>
                 </div>
-                <Button size="sm" fullWidth loading={isProcessingPending} onClick={handleApprovePending} icon={ArrowRight}>
-                  Schválit navrhovanou změnu
+              )}
+
+              <Textarea
+                autoGrow
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Zde napište popisek k příspěvku..."
+              />
+              <div className="flex justify-end">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={isSavingDesc}
+                  disabled={description.trim() === (post.description || '')}
+                  onClick={handleSaveDescription}
+                >
+                  {description.trim() === (post.description || '') ? 'Uloženo' : 'Uložit změny'}
                 </Button>
               </div>
-            </div>
-          )}
+            </section>
 
-          <Textarea
-            autoGrow
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Zde napište popisek k příspěvku..."
-          />
-          <div className="flex justify-end">
-            <Button
-              variant="primary"
-              size="sm"
-              loading={isSavingDesc}
-              disabled={description.trim() === (post.description || '')}
-              onClick={handleSaveDescription}
-            >
-              {description.trim() === (post.description || '') ? 'Uloženo' : 'Uložit změny'}
-            </Button>
-          </div>
-        </section>
+            <hr className="border-subtle-border" />
 
-        <hr className="border-subtle-border" />
-
-        {/* Comments */}
-        <section className="space-y-3">
-          <div className="flex items-center gap-2">
-            <MessageSquare className="w-4 h-4 text-secondary" />
-            <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Komentáře a zpětná vazba</h3>
-          </div>
-
-          <div className="max-h-72 overflow-y-auto custom-scrollbar bg-subtle rounded-[var(--radius-field)] border border-subtle-border p-4 space-y-4">
-            {comments.length === 0 ? (
-              <div className="py-6 flex flex-col items-center justify-center text-muted">
-                <MessageSquare className="w-7 h-7 mb-2 opacity-50" />
-                <p className="text-sm">Zatím žádné komentáře. Začněte konverzaci!</p>
+            {/* Comments */}
+            <section className="space-y-3">
+              <div className="flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-secondary" />
+                <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Komentáře a zpětná vazba</h3>
               </div>
-            ) : (
-              <>
-                {comments.map((comment) => {
-                  const isAdmin = comment.authorType === 'admin';
-                  return (
-                    <div key={comment.id} className={`flex flex-col max-w-[85%] ${isAdmin ? 'ml-auto items-end' : 'mr-auto items-start'}`}>
-                      <span className="text-[11px] font-medium text-muted mb-1 px-1">
-                        {comment.authorName === 'Agency' ? 'Agentura' : comment.authorName} · {format(new Date(comment.createdAt), 'd. M. H:mm', { locale: cs })}
-                      </span>
-                      <div className={`px-4 py-2.5 rounded-2xl text-sm ${isAdmin ? 'bg-accent text-accent-fg rounded-tr-sm' : 'bg-surface border border-subtle-border text-primary rounded-tl-sm'}`}>
-                        {comment.text}
-                      </div>
-                    </div>
-                  );
-                })}
-                <div ref={commentsEndRef} />
-              </>
-            )}
-          </div>
 
-          <form onSubmit={handleAddComment} className="flex gap-2">
-            <input
-              type="text"
-              value={newComment}
-              onChange={(e) => setNewComment(e.target.value)}
-              placeholder="Napište zprávu..."
-              className="flex-1 h-11 px-4 bg-subtle border border-subtle-border rounded-[var(--radius-field)] text-base sm:text-sm text-primary placeholder:text-muted focus:bg-surface focus:border-strong-border focus:ring-2 focus:ring-[var(--accent)]/15 outline-none transition"
-            />
-            <IconButton
-              icon={Send}
-              label="Odeslat komentář"
-              variant="default"
-              type="submit"
-              disabled={isSubmittingComment || !newComment.trim()}
-            />
-          </form>
-        </section>
+              <div ref={commentsBoxRef} className="max-h-72 overflow-y-auto custom-scrollbar bg-subtle rounded-[var(--radius-field)] border border-subtle-border p-4 space-y-4">
+                {comments.length === 0 ? (
+                  <div className="py-6 flex flex-col items-center justify-center text-muted">
+                    <MessageSquare className="w-7 h-7 mb-2 opacity-50" />
+                    <p className="text-sm">Zatím žádné komentáře. Začněte konverzaci!</p>
+                  </div>
+                ) : (
+                  <>
+                    {comments.map((comment) => {
+                      const isAdmin = comment.authorType === 'admin';
+                      return (
+                        <div key={comment.id} className={`flex flex-col max-w-[85%] ${isAdmin ? 'ml-auto items-end' : 'mr-auto items-start'}`}>
+                          <span className="text-[11px] font-medium text-muted mb-1 px-1">
+                            {comment.authorName === 'Agency' ? 'Agentura' : comment.authorName} · {format(new Date(comment.createdAt), 'd. M. H:mm', { locale: cs })}
+                          </span>
+                          <div className={`px-4 py-2.5 rounded-2xl text-sm ${isAdmin ? 'bg-accent text-accent-fg rounded-tr-sm' : 'bg-surface border border-subtle-border text-primary rounded-tl-sm'}`}>
+                            {comment.text}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </>
+                )}
+              </div>
+
+              <form onSubmit={handleAddComment} className="flex gap-2">
+                <input
+                  type="text"
+                  value={newComment}
+                  onChange={(e) => setNewComment(e.target.value)}
+                  placeholder="Napište zprávu..."
+                  className="flex-1 h-11 px-4 bg-subtle border border-subtle-border rounded-[var(--radius-field)] text-base sm:text-sm text-primary placeholder:text-muted focus:bg-surface focus:border-strong-border focus:ring-2 focus:ring-[var(--accent)]/15 outline-none transition"
+                />
+                <IconButton
+                  icon={Send}
+                  label="Odeslat komentář"
+                  variant="default"
+                  type="submit"
+                  disabled={isSubmittingComment || !newComment.trim()}
+                />
+              </form>
+            </section>
+          </div>
+        </div>
       </div>
     </Modal>
   );

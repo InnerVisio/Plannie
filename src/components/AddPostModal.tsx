@@ -7,11 +7,17 @@ import { Plus, Trash2, Link as LinkIcon } from 'lucide-react';
 import { handleFirestoreError, OperationType } from '../lib/firestore-errors';
 import { useToast } from '../contexts/ToastContext';
 import { Modal, Button, Input, Textarea, Select } from './ui';
+import { useAgencyData } from '../hooks/useAgencyData';
 
 interface AddPostModalProps {
   clientId: string;
   onClose: () => void;
   initialDate?: Date;
+  initialTitle?: string;
+  initialPostType?: 'video' | 'post' | 'event';
+  initialMediaUrls?: string[];
+  /** Called with the new post ids (several when recurring) before the modal closes. */
+  onCreated?: (postIds: string[]) => void;
 }
 
 type RecurrenceKey = 'none' | 'weekly' | 'biweekly' | 'monthly';
@@ -27,9 +33,19 @@ const nextDate = (base: Date, key: RecurrenceKey): Date => {
   }
 };
 
-export default function AddPostModal({ clientId, onClose, initialDate }: AddPostModalProps) {
+export default function AddPostModal({
+  clientId,
+  onClose,
+  initialDate,
+  initialTitle = '',
+  // Video by default — almost everything this agency schedules is video, and a post saved as
+  // "Obrázek" silently drops out of the video overview.
+  initialPostType = 'video',
+  initialMediaUrls,
+  onCreated,
+}: AddPostModalProps) {
   const { toast } = useToast();
-  const [title, setTitle] = useState('');
+  const [title, setTitle] = useState(initialTitle);
 
   // Format initial date for datetime-local input (YYYY-MM-DDTHH:mm)
   const defaultDateStr = initialDate
@@ -37,15 +53,19 @@ export default function AddPostModal({ clientId, onClose, initialDate }: AddPost
     : '';
 
   const [scheduledDate, setScheduledDate] = useState(defaultDateStr);
-  const [postType, setPostType] = useState<'video' | 'post' | 'event'>('post');
+  const [postType, setPostType] = useState<'video' | 'post' | 'event'>(initialPostType);
   const [description, setDescription] = useState('');
-  const [mediaUrls, setMediaUrls] = useState<string[]>(['']);
+  const [mediaUrls, setMediaUrls] = useState<string[]>(initialMediaUrls?.length ? initialMediaUrls : ['']);
   const [sendImmediately, setSendImmediately] = useState(false);
   const [recurrence, setRecurrence] = useState<RecurrenceKey>('none');
   const [occurrenceCount, setOccurrenceCount] = useState(4);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const isEvent = postType === 'event';
+  const isVideoType = postType === 'video';
+  const categories = useAgencyData().clientMap[clientId]?.videoCategories ?? [];
+  const [videoCategoryId, setVideoCategoryId] = useState('');
+  const categoryField = isVideoType && videoCategoryId ? { videoCategoryId } : {};
 
   const recurrenceDates = useMemo(() => {
     if (recurrence === 'none' || !scheduledDate) return [];
@@ -70,8 +90,10 @@ export default function AddPostModal({ clientId, onClose, initialDate }: AddPost
 
       if (recurrence !== 'none' && !isEvent && recurrenceDates.length > 1) {
         const batch = writeBatch(db);
+        const ids: string[] = [];
         recurrenceDates.forEach((date) => {
           const ref = doc(collection(db, 'posts'));
+          ids.push(ref.id);
           batch.set(ref, {
             title,
             description,
@@ -81,12 +103,14 @@ export default function AddPostModal({ clientId, onClose, initialDate }: AddPost
             scheduledDate: date.getTime(),
             updatedAt: Date.now(),
             clientId,
+            ...categoryField,
           });
         });
         await batch.commit();
+        onCreated?.(ids);
         toast({ title: `Vytvořeno ${recurrenceDates.length} příspěvků`, variant: 'success' });
       } else {
-        await addDoc(collection(db, 'posts'), {
+        const ref = await addDoc(collection(db, 'posts'), {
           title,
           description,
           postType,
@@ -95,7 +119,9 @@ export default function AddPostModal({ clientId, onClose, initialDate }: AddPost
           scheduledDate: new Date(scheduledDate).getTime(),
           updatedAt: Date.now(),
           clientId,
+          ...categoryField,
         });
+        onCreated?.([ref.id]);
         toast({ title: 'Příspěvek naplánován', variant: 'success' });
       }
       onClose();
@@ -138,6 +164,15 @@ export default function AddPostModal({ clientId, onClose, initialDate }: AddPost
             <option value="event">Událost v kalendáři</option>
           </Select>
         </div>
+
+        {isVideoType && categories.length > 0 && (
+          <Select label="Kategorie videa" value={videoCategoryId} onChange={(e) => setVideoCategoryId(e.target.value)}>
+            <option value="">Bez kategorie</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>{c.name}</option>
+            ))}
+          </Select>
+        )}
 
         {!isEvent && (
           <div className="space-y-3 p-3.5 rounded-[var(--radius-field)] bg-subtle border border-subtle-border">

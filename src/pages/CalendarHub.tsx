@@ -4,7 +4,11 @@ import { useAgencyData } from '../hooks/useAgencyData';
 import { useComments } from '../hooks/useComments';
 import { Card, CardBody, Avatar, EmptyState, SkeletonCard } from '../components/ui';
 import { getBrandColor } from '../lib/brand';
-import { Users } from 'lucide-react';
+import { Users, Link2 } from 'lucide-react';
+import { IconButton } from '../components/ui';
+import { useToast } from '../contexts/ToastContext';
+import { getClientPortalUrl, shareOrCopy } from '../lib/share';
+import type { Client } from '../types';
 import CalendarView from '../components/calendar/CalendarView';
 
 export default function CalendarHub() {
@@ -12,6 +16,12 @@ export default function CalendarHub() {
   const navigate = useNavigate();
   const { clients, posts, loading } = useAgencyData();
   const { unresolvedByPost } = useComments();
+  const { toast } = useToast();
+
+  const shareCalendar = async (client: Client) => {
+    const result = await shareOrCopy({ url: getClientPortalUrl(client), title: `${client.name} – kalendář obsahu` });
+    if (result === 'copied') toast({ title: 'Odkaz na kalendář zkopírován', description: client.name, variant: 'success' });
+  };
 
   const activeClients = clients.filter((c) => c.isActive);
 
@@ -69,12 +79,24 @@ export default function CalendarHub() {
               <div className="absolute left-0 top-0 bottom-0 w-1" style={{ background: getBrandColor(client.brandColor) }} />
               <div className="flex items-center gap-3 pl-2">
                 <Avatar src={client.logoUrl} name={client.name} />
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <p className="font-semibold text-primary truncate">{client.name}</p>
                   <p className="text-xs text-secondary mt-0.5">
                     {counts.total} příspěvků {counts.waiting > 0 && `· ${counts.waiting} čeká`}
                   </p>
                 </div>
+                <IconButton
+                  icon={Link2}
+                  label="Kopírovat odkaz na kalendář"
+                  variant="ghost"
+                  size="sm"
+                  onClick={(e) => {
+                    // The card is a link — copying must not also navigate.
+                    e.preventDefault();
+                    e.stopPropagation();
+                    shareCalendar(client);
+                  }}
+                />
               </div>
             </Card>
           </Link>

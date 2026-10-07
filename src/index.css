@@ -46,6 +46,12 @@
   --status-published-fg:#027A48;  --status-published-bg:#A6F4C5;  /* deeper emerald */
   --status-event-fg:    #5925DC;  --status-event-bg:    #EBE9FE;  /* violet: calendar event */
 
+  /* Video categories — a validated categorical palette; the order in lib/videos.ts is what keeps
+     neighbours distinguishable for colour-blind readers. aqua/yellow/magenta sit below 3:1 on
+     white, so a category name is always printed beside its swatch. Marks only, never text. */
+  --cat-blue: #2a78d6;  --cat-orange: #eb6834;  --cat-aqua: #1baf7a;  --cat-yellow: #eda100;
+  --cat-magenta: #e87ba4;  --cat-green: #008300;  --cat-violet: #4a3aa7;  --cat-red: #e34948;
+
   --shadow-card: 0 1px 3px rgba(16,24,40,.03), 0 8px 24px -12px rgba(16,24,40,.10);
   --shadow-pop:  0 12px 40px -8px rgba(16,24,40,.16), 0 2px 8px rgba(16,24,40,.05);
 }
@@ -77,6 +83,9 @@
   --status-scheduled-fg:#84CAFF;  --status-scheduled-bg:#0B2545;
   --status-published-fg:#32D583;  --status-published-bg:#053B26;
   --status-event-fg:    #BDB4FE;  --status-event-bg:    #2A2250;
+
+  --cat-blue: #3987e5;  --cat-orange: #d95926;  --cat-aqua: #199e70;  --cat-yellow: #c98500;
+  --cat-magenta: #d55181;  --cat-green: #008300;  --cat-violet: #9085e9;  --cat-red: #e66767;
 
   --shadow-card: 0 1px 3px rgba(0,0,0,.35), 0 8px 24px -12px rgba(0,0,0,.5);
   --shadow-pop:  0 12px 40px -8px rgba(0,0,0,.6), 0 2px 8px rgba(0,0,0,.4);
@@ -125,6 +134,7 @@
   .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: var(--text-muted); background-clip: content-box; }
 }
 
+
 @layer utilities {
   /* Horizontally scrollable strips (tab rows) that should not show a scrollbar. */
   .no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
@@ -142,4 +152,12 @@
   @media (prefers-reduced-motion: reduce) {
     .anim-fade, .anim-pop, .anim-sheet { animation: none }
   }
+}
+
+/* Client portal with a custom theme colour: active segmented tabs wear the accent too, so the
+   client's colour reads beyond the primary buttons. Unlayered on purpose — it must beat the
+   tab's own bg-surface utility. */
+:root[data-client-theme] [role="tab"][aria-selected="true"] {
+  background: var(--accent);
+  color: var(--accent-fg);
 }

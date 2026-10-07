@@ -30,3 +30,64 @@ export const getEmbedUrl = (url: string) => {
 
   return url;
 };
+
+export type MediaKind = 'drive-file' | 'google-doc' | 'drive-folder' | 'canva' | 'other';
+
+export interface MediaInfo {
+  url: string;
+  kind: MediaKind;
+  driveId?: string;
+  embedUrl: string;
+  openUrl: string;
+  openLabel: string;
+  downloadUrl?: string;
+}
+
+export const getDriveThumbnailUrl = (id: string, width: number) =>
+  `https://drive.google.com/thumbnail?id=${id}&sz=w${width}`;
+
+/** `confirm=t` skips Drive's "can't scan this file for viruses" page, which large files (≈100 MB+)
+ * otherwise get instead of the file — that page broke both the download and native playback. */
+export const getDriveDownloadUrl = (id: string) =>
+  `https://drive.usercontent.google.com/download?id=${id}&export=download&confirm=t`;
+
+const DRIVE_FILE_PATH_RE = /drive\.google\.com\/file\/(?:u\/\d+\/)?d\/([-\w]{25,})/;
+const DRIVE_FILE_QUERY_RE = /drive\.google\.com\/(?:open|uc|thumbnail)?\?(?:[^#]*&)?id=([-\w]{25,})/;
+const GOOGLE_DOC_RE = /docs\.google\.com\/(?:document|presentation|spreadsheets)\/(?:u\/\d+\/)?d\/([-\w]{25,})/;
+const DRIVE_FOLDER_RE = /drive\.google\.com\/(?:drive\/)?folders\/([-\w]{25,})/;
+const CANVA_RE = /(?:^|\/\/|\.)canva\.com(?:[/?#]|$)/i;
+
+export const parseMediaUrl = (url: string): MediaInfo => {
+  const embedUrl = getEmbedUrl(url);
+
+  const fileMatch = url.match(DRIVE_FILE_PATH_RE) ?? url.match(DRIVE_FILE_QUERY_RE);
+  if (fileMatch) {
+    const id = fileMatch[1];
+    return {
+      url,
+      kind: 'drive-file',
+      driveId: id,
+      // Built from the id so share-link shapes getEmbedUrl does not know (uc?id=, thumbnail?id=) still embed.
+      embedUrl: `https://drive.google.com/file/d/${id}/preview`,
+      openUrl: `https://drive.google.com/file/d/${id}/view`,
+      openLabel: 'Otevřít na Disku',
+      downloadUrl: getDriveDownloadUrl(id),
+    };
+  }
+
+  const docMatch = url.match(GOOGLE_DOC_RE);
+  if (docMatch) {
+    return { url, kind: 'google-doc', driveId: docMatch[1], embedUrl, openUrl: url, openLabel: 'Otevřít zdroj' };
+  }
+
+  const folderMatch = url.match(DRIVE_FOLDER_RE);
+  if (folderMatch) {
+    return { url, kind: 'drive-folder', driveId: folderMatch[1], embedUrl, openUrl: url, openLabel: 'Otevřít složku' };
+  }
+
+  if (CANVA_RE.test(url)) {
+    return { url, kind: 'canva', embedUrl, openUrl: url, openLabel: 'Otevřít v Canvě' };
+  }
+
+  return { url, kind: 'other', embedUrl, openUrl: url, openLabel: 'Otevřít zdroj' };
+};

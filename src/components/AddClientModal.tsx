@@ -1,23 +1,39 @@
 import React, { useState } from 'react';
-import { collection, addDoc } from 'firebase/firestore';
+import { collection, addDoc, doc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { Users } from 'lucide-react';
 import { handleFirestoreError, OperationType } from '../lib/firestore-errors';
 import { useToast } from '../contexts/ToastContext';
 import { Modal, Button, Input, Avatar } from './ui';
 import { BRAND_COLORS, getBrandColor } from '../lib/brand';
+import { useTheme } from '../contexts/ThemeContext';
+import { getClientThemeVars, isValidHex } from '../lib/theme';
+import type { Client } from '../types';
+
+const PRESETS = ['#7C3AED', '#2563EB', '#0891B2', '#059669', '#D97706', '#DC2626', '#DB2777', '#475569'];
+const DEFAULT_THEME = '#7C3AED';
+const PORTAL_GRADIENT =
+  'radial-gradient(260px 120px at 10% -10%, color-mix(in srgb, var(--client-tint) 28%, transparent), transparent 70%), radial-gradient(200px 100px at 100% 0%, color-mix(in srgb, var(--client-tint) 16%, transparent), transparent 70%), var(--bg-app)';
 
 interface AddClientModalProps {
   open: boolean;
   onClose: () => void;
+  client?: Client;
+  key?: React.Key;
 }
 
-export default function AddClientModal({ open, onClose }: AddClientModalProps) {
+export default function AddClientModal({ open, onClose, client }: AddClientModalProps) {
+  const isEdit = !!client;
+  const { resolved } = useTheme();
   const { toast } = useToast();
-  const [name, setName] = useState('');
-  const [driveLink, setDriveLink] = useState('');
-  const [logoUrl, setLogoUrl] = useState('');
-  const [brandColor, setBrandColor] = useState('slate');
+  const [name, setName] = useState(client?.name ?? '');
+  const [driveLink, setDriveLink] = useState(client?.googleDriveLink ?? '');
+  const [logoUrl, setLogoUrl] = useState(client?.logoUrl ?? '');
+  const [brandColor, setBrandColor] = useState(client?.brandColor ?? 'slate');
+  const [customTheme, setCustomTheme] = useState(!!client?.themeColor);
+  const [themeHex, setThemeHex] = useState(client?.themeColor ?? DEFAULT_THEME);
+  const hexValid = isValidHex(themeHex);
+  const previewVars = hexValid ? getClientThemeVars(themeHex, resolved) : null;
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const reset = () => {
@@ -25,30 +41,40 @@ export default function AddClientModal({ open, onClose }: AddClientModalProps) {
     setDriveLink('');
     setLogoUrl('');
     setBrandColor('slate');
+    setCustomTheme(false);
+    setThemeHex(DEFAULT_THEME);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || (customTheme && !hexValid)) return;
 
     setIsSubmitting(true);
     try {
-      const secureSlug = crypto.randomUUID();
-      await addDoc(collection(db, 'clients'), {
+      const fields = {
         name: name.trim(),
-        shareableLinkId: secureSlug,
         googleDriveLink: driveLink.trim(),
         logoUrl: logoUrl.trim(),
         brandColor,
-        isActive: true,
-        createdAt: Date.now(),
-      });
-      toast({ title: 'Klient přidán', variant: 'success' });
-      reset();
+        themeColor: customTheme && hexValid ? themeHex.toUpperCase() : null,
+      };
+      if (client) {
+        await updateDoc(doc(db, 'clients', client.id), fields);
+        toast({ title: 'Klient uložen', variant: 'success' });
+      } else {
+        await addDoc(collection(db, 'clients'), {
+          ...fields,
+          shareableLinkId: crypto.randomUUID(),
+          isActive: true,
+          createdAt: Date.now(),
+        });
+        toast({ title: 'Klient přidán', variant: 'success' });
+        reset();
+      }
       onClose();
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, 'clients');
-      toast({ title: 'Nepodařilo se přidat klienta.', variant: 'error' });
+      handleFirestoreError(error, client ? OperationType.UPDATE : OperationType.CREATE, client ? `clients/${client.id}` : 'clients');
+      toast({ title: client ? 'Nepodařilo se uložit klienta.' : 'Nepodařilo se přidat klienta.', variant: 'error' });
     } finally {
       setIsSubmitting(false);
     }
@@ -58,12 +84,12 @@ export default function AddClientModal({ open, onClose }: AddClientModalProps) {
     <Modal
       open={open}
       onClose={onClose}
-      title="Nový klient"
+      title={isEdit ? 'Upravit klienta' : 'Nový klient'}
       footer={
         <div className="flex justify-end gap-3">
           <Button variant="ghost" onClick={onClose}>Zrušit</Button>
-          <Button variant="primary" loading={isSubmitting} disabled={!name.trim()} onClick={handleSubmit}>
-            Přidat klienta
+          <Button variant="primary" loading={isSubmitting} disabled={!name.trim() || (customTheme && !hexValid)} onClick={handleSubmit}>
+            {isEdit ? 'Uložit změny' : 'Přidat klienta'}
           </Button>
         </div>
       }
@@ -100,6 +126,84 @@ export default function AddClientModal({ open, onClose }: AddClientModalProps) {
               />
             ))}
           </div>
+        </div>
+
+        <div className="border-t border-subtle-border pt-5">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-muted mb-3">Barevné téma portálu</p>
+          <label className="flex items-center gap-2.5 cursor-pointer w-fit">
+            <input
+              type="checkbox"
+              checked={customTheme}
+              onChange={(e) => setCustomTheme(e.target.checked)}
+              className="w-4 h-4 rounded accent-[var(--accent)]"
+            />
+            <span className="text-sm font-medium text-primary">Vlastní barva</span>
+          </label>
+
+          {customTheme && (
+            <div className="mt-4 space-y-4">
+              <div className="flex items-center gap-3">
+                <input
+                  type="color"
+                  aria-label="Vybrat barvu"
+                  value={hexValid ? themeHex.toLowerCase() : DEFAULT_THEME.toLowerCase()}
+                  onChange={(e) => setThemeHex(e.target.value.toUpperCase())}
+                  className="w-11 h-11 shrink-0 cursor-pointer rounded-full border border-subtle-border bg-transparent p-0 overflow-hidden [&::-webkit-color-swatch-wrapper]:p-0 [&::-webkit-color-swatch]:border-0 [&::-webkit-color-swatch]:rounded-full [&::-moz-color-swatch]:border-0 [&::-moz-color-swatch]:rounded-full"
+                />
+                <Input
+                  aria-label="Hex kód barvy"
+                  value={themeHex}
+                  onChange={(e) => setThemeHex(e.target.value.startsWith('#') ? e.target.value : `#${e.target.value}`)}
+                  maxLength={7}
+                  placeholder="#7C3AED"
+                  error={hexValid ? undefined : 'Zadejte barvu ve formátu #RRGGBB.'}
+                />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {PRESETS.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() => setThemeHex(hex)}
+                    aria-label={hex}
+                    className={`w-8 h-8 shrink-0 rounded-full transition-all border-2 ${
+                      themeHex.toUpperCase() === hex ? 'border-primary scale-110' : 'border-transparent hover:scale-105'
+                    }`}
+                    style={{ background: hex }}
+                  />
+                ))}
+              </div>
+
+              {previewVars && (
+                <div
+                  className="rounded-[var(--radius-field)] border border-subtle-border overflow-hidden"
+                  style={{ ...previewVars, background: PORTAL_GRADIENT } as React.CSSProperties}
+                >
+                  <div className="p-4 flex flex-wrap items-center gap-3">
+                    <div className="flex items-center gap-2 mr-auto min-w-0">
+                      <span className="w-1 h-6 rounded-full shrink-0" style={{ background: 'var(--accent)' }} />
+                      <span className="text-sm font-bold text-primary truncate">{name || 'Náhled portálu'}</span>
+                    </div>
+                    <span
+                      className="text-xs font-semibold px-3 py-1.5 rounded-full"
+                      style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                    >
+                      Kalendář
+                    </span>
+                    <span
+                      className="text-sm font-semibold px-4 py-2 rounded-[var(--radius-field)]"
+                      style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
+                    >
+                      Schválit příspěvek
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          <p className="text-xs text-secondary mt-3">
+            Barva se použije na klientském portálu pro tlačítka, zvýraznění a jemný přechod v pozadí.
+          </p>
         </div>
       </form>
     </Modal>

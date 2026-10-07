@@ -14,6 +14,9 @@ interface ModalProps {
   children: React.ReactNode;
 }
 
+/** Open modals, innermost last — Escape closes only the innermost (a confirm over a post modal). */
+const openStack: symbol[] = [];
+
 const SIZE_CLASSES: Record<NonNullable<ModalProps['size']>, string> = {
   sm: 'sm:max-w-md',
   md: 'sm:max-w-2xl',
@@ -33,10 +36,19 @@ export default function Modal({
   const panelRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
+  // Callers usually pass an inline onClose. Reading it through a ref keeps the effect below keyed
+  // on `open` alone — re-running it on every parent render would steal focus from a field being
+  // typed into and re-order the Escape stack.
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
 
   useEffect(() => {
     if (!open) return;
 
+    const token = Symbol('modal');
+    openStack.push(token);
     previousFocusRef.current = document.activeElement as HTMLElement | null;
     const originalOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -46,17 +58,18 @@ export default function Modal({
     }, 0);
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && openStack[openStack.length - 1] === token) onCloseRef.current();
     };
     document.addEventListener('keydown', handleKeyDown);
 
     return () => {
+      openStack.splice(openStack.indexOf(token), 1);
       document.body.style.overflow = originalOverflow;
       document.removeEventListener('keydown', handleKeyDown);
       clearTimeout(timer);
       previousFocusRef.current?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
