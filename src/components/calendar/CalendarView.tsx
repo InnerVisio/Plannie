@@ -7,7 +7,7 @@ import {
 } from 'date-fns';
 import { cs } from 'date-fns/locale';
 import {
-  ChevronLeft, ChevronRight, ExternalLink, Plus, FileText, CalendarDays,
+  ChevronLeft, ChevronRight, ExternalLink, Plus, FileText, CalendarDays, Link2,
 } from 'lucide-react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../../firebase';
@@ -19,6 +19,7 @@ import { getHolidayForDate } from '../../lib/holidays';
 import { getPostMeta, isOverdue } from '../../lib/status';
 import { getBrandColor } from '../../lib/brand';
 import { filterForClient } from '../../lib/visibility';
+import { getClientPortalUrl, shareOrCopy } from '../../lib/share';
 import {
   DAY_START_HOUR, DAY_END_HOUR, HOUR_HEIGHT, HOUR_HEIGHT_SM, GUTTER_WIDTH,
   totalGridHeight, topPx, layoutDayPosts,
@@ -215,6 +216,11 @@ export default function CalendarView({ client, posts: allPosts, isAdmin, unresol
 
   const brandColor = client.themeColor && isValidHex(client.themeColor) ? client.themeColor : getBrandColor(client.brandColor);
 
+  const shareCalendar = async () => {
+    const result = await shareOrCopy({ url: getClientPortalUrl(client), title: `${client.name} – kalendář obsahu` });
+    if (result === 'copied') toast({ title: 'Odkaz na kalendář zkopírován', description: 'Klient ho otevře bez přihlášení.', variant: 'success' });
+  };
+
   return (
     <div className="space-y-4 sm:space-y-6">
       {/* Header */}
@@ -230,6 +236,12 @@ export default function CalendarView({ client, posts: allPosts, isAdmin, unresol
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {isPortal && <ThemeToggleButton />}
+            {/* Owner's admin route only — never on the portal, even when the owner opens it logged in. */}
+            {isAdmin && !isPortal && (
+              <Button variant="secondary" icon={Link2} onClick={shareCalendar}>
+                Sdílet kalendář
+              </Button>
+            )}
             <Button variant="secondary" icon={FileText} onClick={() => setIsAnalyticsOpen(true)}>
               Analytika
             </Button>

@@ -15,8 +15,7 @@ export const useSharePost = () => {
     async (client: Client, post: Post) => {
       const result = await shareOrCopy({
         url: getPostShareUrl(client, post.id),
-        title: `${client.name} – ${post.title}`,
-        text: `${post.title} · ${format(new Date(post.scheduledDate), "d. MMMM 'v' H:mm", { locale: cs })}`,
+        title: `${client.name} – ${post.title} (${format(new Date(post.scheduledDate), "d. M. 'v' H:mm", { locale: cs })})`,
       });
       if (result === 'cancelled' || result === 'manual') return;
 
