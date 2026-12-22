@@ -35,6 +35,8 @@ export interface Post {
   pendingDescription?: string;
   /** Video/reel posts only — an id from the client's videoCategories; missing or stale = "Bez kategorie". */
   videoCategoryId?: string | null;
+  /** Set to 'mcp' when an AI agent created the post through the Plannie MCP server (mcp/). */
+  createdVia?: 'mcp';
   comments?: {
     text: string;
     role: 'client' | 'agency';
